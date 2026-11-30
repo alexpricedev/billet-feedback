@@ -1,0 +1,88 @@
+{
+  "name": "@alexpricedev/billet-feedback",
+  "version": "0.1.0",
+  "description": "Staging-only page annotation for Billet apps: reviewers pin comments, arrows and boxes to live pages; admins copy them out as agent instructions or GitHub issues. Bun + Postgres.",
+  "type": "module",
+  "module": "src/index.ts",
+  "types": "src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./migration": {
+      "types": "./src/migration.ts",
+      "import": "./src/migration.ts",
+      "default": "./src/migration.ts"
+    },
+    "./config": {
+      "types": "./src/config.ts",
+      "import": "./src/config.ts",
+      "default": "./src/config.ts"
+    },
+    "./admin": {
+      "types": "./src/admin.tsx",
+      "import": "./src/admin.tsx",
+      "default": "./src/admin.tsx"
+    },
+    "./overlay": {
+      "types": "./src/overlay/index.ts",
+      "import": "./src/overlay/index.ts",
+      "default": "./src/overlay/index.ts"
+    },
+    "./overlay.css": "./src/overlay/overlay.css"
+  },
+  "files": [
+    "src",
+    "!src/**/*.test.ts",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "bun test",
+    "lint": "biome check .",
+    "lint:write": "biome check . --write",
+    "typecheck": "tsc --noEmit",
+    "build": "bun run typecheck",
+    "check": "bun run lint && bun run typecheck"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "bun": ">=1.2.0"
+  },
+  "license": "MIT",
+  "author": "Alex Price",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/alexpricedev/billet-feedback.git"
+  },
+  "bugs": {
+    "url": "https://github.com/alexpricedev/billet-feedback/issues"
+  },
+  "homepage": "https://github.com/alexpricedev/billet-feedback#readme",
+  "keywords": [
+    "feedback",
+    "annotation",
+    "staging",
+    "review",
+    "postgres",
+    "billet",
+    "bun"
+  ],
+  "peerDependencies": {
+    "preact": ">=10.0.0"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.5.15",
+    "@happy-dom/global-registrator": "21.0.4",
+    "@types/bun": "1.4.2",
+    "happy-dom": "21.0.4",
+    "preact": "11.2.0",
+    "preact-render-to-string": "6.8.3",
+    "typescript": "^5.9.0"
+  }
+}

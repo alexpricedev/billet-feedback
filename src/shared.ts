@@ -1,0 +1,124 @@
+// Types, limits and route paths that the server and the browser overlay both
+// use. The overlay bundles this file, so it must import nothing: no "bun", no
+// server modules, no DOM types beyond what TypeScript's lib gives it.
+
+/** Where the overlay talks to the server. The fork mounts the handlers here. */
+export const PATHS = {
+  session: "/feedback/api/session",
+  items: "/feedback/api/items",
+  admin: "/admin/feedback",
+  adminStatus: "/admin/feedback/status",
+} as const;
+
+/** The header the overlay sends its CSRF token in. Billet's `checkCsrf` reads it first. */
+export const CSRF_HEADER = "X-CSRF-Token";
+
+export const STATUSES = ["open", "resolved", "wont_fix"] as const;
+export type FeedbackStatus = (typeof STATUSES)[number];
+
+export const STATUS_LABELS: Record<FeedbackStatus, string> = {
+  open: "Open",
+  resolved: "Resolved",
+  wont_fix: "Won't fix",
+};
+
+export const isStatus = (value: unknown): value is FeedbackStatus =>
+  typeof value === "string" && (STATUSES as readonly string[]).includes(value);
+
+export const LIMITS = {
+  path: 2048,
+  selector: 1000,
+  textSnippet: 120,
+  comment: 5000,
+  guestName: 80,
+  shapes: 30,
+  shapeText: 300,
+  /** Shape coordinates are CSS pixels from the element's top-left corner. */
+  coordinate: 20_000,
+  viewportWidth: 20_000,
+  /** The whole POST body, in bytes. */
+  body: 32_768,
+} as const;
+
+/**
+ * Something drawn on the page. Coordinates are CSS pixels measured from the
+ * top-left corner of the pinned element, so a shape follows the element when
+ * the page reflows.
+ */
+export type Shape =
+  | { kind: "arrow"; x1: number; y1: number; x2: number; y2: number }
+  | { kind: "box"; x: number; y: number; width: number; height: number }
+  | { kind: "text"; x: number; y: number; text: string };
+
+/** Where the element was when the item was written, in document coordinates. */
+export interface Rect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** What the overlay sends to create an item. */
+export interface NewFeedback {
+  path: string;
+  viewportWidth: number;
+  selector: string;
+  textSnippet: string;
+  /** The click point, as a fraction (0–1) of the element's width and height. */
+  anchorX: number;
+  anchorY: number;
+  shapes: Shape[];
+  lastRect: Rect;
+  comment: string;
+  /** Only for someone not signed in. Shown as unverified. */
+  guestName?: string;
+  /** The solved proof-of-work payload, when the app has the captcha on. */
+  captcha?: string;
+}
+
+export interface FeedbackAuthor {
+  /** A signed-in user's label (from the fork), or the name a guest typed. */
+  name: string;
+  /** False for a guest: the name was typed, not proven. */
+  verified: boolean;
+}
+
+/** An item as the API and the admin list see it. */
+export interface FeedbackItem {
+  id: number;
+  path: string;
+  viewportWidth: number;
+  selector: string;
+  textSnippet: string;
+  anchorX: number;
+  anchorY: number;
+  shapes: Shape[];
+  lastRect: Rect;
+  comment: string;
+  author: FeedbackAuthor;
+  status: FeedbackStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** How an author is shown everywhere: guests always carry "(not signed in)". */
+export const authorLabel = (author: FeedbackAuthor): string =>
+  author.verified ? author.name : `${author.name} (not signed in)`;
+
+/** What `GET /feedback/api/session` answers. */
+export interface SessionInfo {
+  /** Null for someone not signed in, who must give a name. */
+  user: { name: string } | null;
+  csrfToken: string;
+  /** A proof-of-work challenge to solve before posting, or null. */
+  captcha: CaptchaChallenge | null;
+}
+
+/** Billet's captcha challenge, as `issueChallenge()` returns it. */
+export interface CaptchaChallenge {
+  salt: string;
+  challenge: string;
+  expires: number;
+  maxnumber: number;
+  signature: string;
+}

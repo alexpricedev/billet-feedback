@@ -1,0 +1,4 @@
+[test]
+# happy-dom gives the overlay tests a DOM. setup.ts puts Bun's own Request and
+# Response back afterwards so the handler tests keep using the real ones.
+preload = ["./test/setup.ts"]

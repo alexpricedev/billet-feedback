@@ -1,0 +1,529 @@
+import { beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import type { AdminPageProps } from "../src/admin";
+import {
+  createFeedback,
+  type FeedbackConfig,
+  type FeedbackSession,
+} from "../src/feedback";
+import { PATHS } from "../src/shared";
+import { setStatus } from "../src/store";
+import { newFeedback } from "./fixtures";
+import { db, guarded, resetSchema, truncate } from "./helpers";
+
+// Sessions are named by an `x-session` header in these tests. Known names:
+const USERS: Record<string, FeedbackSession> = {
+  alex: {
+    sessionId: "alex",
+    user: { id: "u-alex", label: "alex@example.test", isAdmin: true },
+  },
+  bea: {
+    sessionId: "bea",
+    user: { id: "u-bea", label: "bea@example.test", isAdmin: false },
+  },
+  guest: { sessionId: "guest", user: null },
+};
+
+const token = (sessionId: string, method: string, path: string) =>
+  `tok:${sessionId}:${method}:${path}`;
+
+interface Calls {
+  started: number;
+  csrfSawUsedBody: boolean[];
+  flashes: string[];
+  rendered: AdminPageProps[];
+  captchaVerified: (string | null)[];
+}
+
+const setup = (overrides: Partial<FeedbackConfig> = {}) => {
+  const calls: Calls = {
+    started: 0,
+    csrfSawUsedBody: [],
+    flashes: [],
+    rendered: [],
+    captchaVerified: [],
+  };
+  const sessionOf = (req: Request) =>
+    USERS[req.headers.get("x-session") ?? ""] ?? null;
+  const feedback = createFeedback({
+    db: guarded,
+    enabled: true,
+    readSession: async (req) => sessionOf(req),
+    startSession: async (req) => {
+      calls.started++;
+      return sessionOf(req) ?? USERS.guest ?? null;
+    },
+    csrfToken: async (sessionId, method, path) =>
+      token(sessionId, method, path),
+    checkCsrf: async (req, { method, path }) => {
+      calls.csrfSawUsedBody.push(req.bodyUsed);
+      const session = sessionOf(req);
+      const sent =
+        req.headers.get("x-csrf-token") ??
+        (req.headers.get("content-type")?.includes("form")
+          ? String((await req.clone().formData()).get("_csrf"))
+          : null);
+      if (session && sent === token(session.sessionId, method, path)) {
+        return { ok: true };
+      }
+      return {
+        ok: false,
+        response: new Response("Forbidden", { status: 403 }),
+      };
+    },
+    rateLimit: () => null,
+    renderAdmin: (_req, props) => {
+      calls.rendered.push(props);
+      return new Response("admin page", { status: 200 });
+    },
+    flash: (_req, text) => calls.flashes.push(text),
+    ...overrides,
+  });
+  return { feedback, calls };
+};
+
+const BASE = "https://staging.test";
+
+const post = (session: string | null, body: unknown, headers = {}) =>
+  new Request(`${BASE}${PATHS.items}`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      origin: BASE,
+      ...(session ? { "x-session": session } : {}),
+      ...(session
+        ? { "x-csrf-token": token(session, "POST", PATHS.items) }
+        : {}),
+      ...headers,
+    },
+    body: typeof body === "string" ? body : JSON.stringify(body),
+  });
+
+const get = (path: string, session?: string) =>
+  new Request(`${BASE}${path}`, {
+    headers: session ? { "x-session": session } : {},
+  });
+
+const rows = () => db`SELECT * FROM feedback_item ORDER BY id`;
+
+describe("handlers", () => {
+  beforeAll(resetSchema);
+  beforeEach(truncate);
+
+  test("every route is a 404 when the flag is off", async () => {
+    const { feedback } = setup({ enabled: false });
+    const { session, items, adminList, adminStatus } = feedback.handlers;
+    expect((await session(get(PATHS.session))).status).toBe(404);
+    expect((await items(get(`${PATHS.items}?path=/`))).status).toBe(404);
+    expect((await items(post("alex", newFeedback()))).status).toBe(404);
+    expect((await adminList(get(PATHS.admin, "alex"))).status).toBe(404);
+    expect(
+      (
+        await adminStatus(
+          new Request(`${BASE}${PATHS.adminStatus}`, { method: "POST" }),
+        )
+      ).status,
+    ).toBe(404);
+    expect((await rows()).length).toBe(0);
+  });
+
+  test("the flag defaults to FEEDBACK_ENABLED, read per request", async () => {
+    const { feedback } = setup({ enabled: undefined });
+    const before = process.env.FEEDBACK_ENABLED;
+    try {
+      process.env.FEEDBACK_ENABLED = "false";
+      expect(feedback.isEnabled()).toBe(false);
+      process.env.FEEDBACK_ENABLED = "true";
+      expect(feedback.isEnabled()).toBe(true);
+    } finally {
+      process.env.FEEDBACK_ENABLED = before;
+    }
+  });
+
+  describe("session", () => {
+    test("a signed-in user gets a token for the POST and no captcha", async () => {
+      const { feedback } = setup({
+        captcha: {
+          enabled: () => true,
+          issue: () => ({
+            salt: "s",
+            challenge: "c",
+            expires: 1,
+            maxnumber: 1,
+            signature: "x",
+          }),
+          verify: () => true,
+        },
+      });
+      const res = await feedback.handlers.session(get(PATHS.session, "alex"));
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({
+        user: { name: "alex@example.test" },
+        csrfToken: token("alex", "POST", PATHS.items),
+        captcha: null,
+      });
+    });
+
+    test("a visitor with no session gets a guest one, and a captcha when on", async () => {
+      const { feedback, calls } = setup({
+        captcha: {
+          enabled: () => true,
+          issue: () => ({
+            salt: "s",
+            challenge: "c",
+            expires: 1,
+            maxnumber: 1,
+            signature: "x",
+          }),
+          verify: () => true,
+        },
+      });
+      const body = await (
+        await feedback.handlers.session(get(PATHS.session))
+      ).json();
+      expect(calls.started).toBe(1);
+      expect(body.user).toBeNull();
+      expect(body.csrfToken).toBe(token("guest", "POST", PATHS.items));
+      expect(body.captcha.salt).toBe("s");
+    });
+
+    test("only answers GET", async () => {
+      const { feedback } = setup();
+      const res = await feedback.handlers.session(
+        new Request(`${BASE}${PATHS.session}`, { method: "POST" }),
+      );
+      expect(res.status).toBe(405);
+    });
+  });
+
+  describe("posting", () => {
+    test("a signed-in user's item is saved under their id", async () => {
+      const { feedback, calls } = setup();
+      const res = await feedback.handlers.items(post("alex", newFeedback()));
+      expect(res.status).toBe(201);
+      const { item } = await res.json();
+      expect(item.author).toEqual({
+        name: "alex@example.test",
+        verified: true,
+      });
+      expect(item.shapes).toHaveLength(3);
+      const [row] = await rows();
+      expect(row.user_id).toBe("u-alex");
+      expect(row.guest_name).toBeNull();
+      expect(calls.csrfSawUsedBody).toEqual([false]);
+      // Stored as real JSON, not a JSON string holding JSON.
+      const [types] = await db`
+        SELECT jsonb_typeof(shapes) AS shapes, jsonb_typeof(last_rect) AS rect,
+          shapes->0->>'kind' AS first_kind
+        FROM feedback_item`;
+      expect(types).toEqual({
+        shapes: "array",
+        rect: "object",
+        first_kind: "arrow",
+      });
+    });
+
+    test("ignores a guest name sent by a signed-in user", async () => {
+      const { feedback } = setup();
+      await feedback.handlers.items(
+        post("alex", newFeedback({ guestName: "Mallory" })),
+      );
+      const [row] = await rows();
+      expect(row.guest_name).toBeNull();
+    });
+
+    test("a guest must give a name, which is stored apart and unverified", async () => {
+      const { feedback } = setup();
+      const missing = await feedback.handlers.items(
+        post("guest", newFeedback()),
+      );
+      expect(missing.status).toBe(400);
+      expect((await missing.json()).error.fields.guestName).toBeDefined();
+
+      const res = await feedback.handlers.items(
+        post("guest", newFeedback({ guestName: "Sam" })),
+      );
+      expect(res.status).toBe(201);
+      expect((await res.json()).item.author).toEqual({
+        name: "Sam",
+        verified: false,
+      });
+      const [row] = await rows();
+      expect(row.user_id).toBeNull();
+      expect(row.guest_name).toBe("Sam");
+    });
+
+    test("a failed CSRF check stops it before the body is read", async () => {
+      const { feedback, calls } = setup();
+      const res = await feedback.handlers.items(
+        post("alex", newFeedback(), { "x-csrf-token": "wrong" }),
+      );
+      expect(res.status).toBe(403);
+      expect(calls.csrfSawUsedBody).toEqual([false]);
+      expect((await rows()).length).toBe(0);
+    });
+
+    test("no session means no post", async () => {
+      const { feedback } = setup();
+      const res = await feedback.handlers.items(
+        post(null, newFeedback({ guestName: "Sam" })),
+      );
+      expect(res.status).toBe(403);
+    });
+
+    test("the rate limit answers first", async () => {
+      const { feedback, calls } = setup({
+        rateLimit: () => new Response("Too Many Requests", { status: 429 }),
+      });
+      const res = await feedback.handlers.items(post("alex", newFeedback()));
+      expect(res.status).toBe(429);
+      expect(calls.csrfSawUsedBody).toEqual([]);
+    });
+
+    test("guests pass the captcha when it is on; users never see it", async () => {
+      const verified: (string | null)[] = [];
+      const { feedback } = setup({
+        captcha: {
+          enabled: () => true,
+          issue: () => ({
+            salt: "fresh",
+            challenge: "c",
+            expires: 1,
+            maxnumber: 1,
+            signature: "x",
+          }),
+          verify: (payload) => {
+            verified.push(payload);
+            return payload === "solved";
+          },
+        },
+      });
+      const bad = await feedback.handlers.items(
+        post("guest", newFeedback({ guestName: "Sam", captcha: "nope" })),
+      );
+      expect(bad.status).toBe(400);
+      const badBody = await bad.json();
+      expect(badBody.error.code).toBe("captcha_failed");
+      expect(badBody.error.captcha.salt).toBe("fresh");
+
+      const good = await feedback.handlers.items(
+        post("guest", newFeedback({ guestName: "Sam", captcha: "solved" })),
+      );
+      expect(good.status).toBe(201);
+
+      const user = await feedback.handlers.items(post("alex", newFeedback()));
+      expect(user.status).toBe(201);
+      expect(verified).toEqual(["nope", "solved"]);
+    });
+
+    test("refuses bodies that are too big, not JSON, or invalid", async () => {
+      const { feedback } = setup();
+      const big = await feedback.handlers.items(
+        post("alex", { ...newFeedback(), comment: "x".repeat(40_000) }),
+      );
+      expect(big.status).toBe(413);
+      const notJson = await feedback.handlers.items(post("alex", "{nope"));
+      expect(notJson.status).toBe(400);
+      const form = await feedback.handlers.items(
+        post("alex", "a=b", {
+          "content-type": "application/x-www-form-urlencoded",
+        }),
+      );
+      expect(form.status).toBe(415);
+      const invalid = await feedback.handlers.items(
+        post("alex", newFeedback({ path: "https://evil.test/" })),
+      );
+      expect(invalid.status).toBe(400);
+      expect((await invalid.json()).error.fields.path).toBeDefined();
+      expect((await rows()).length).toBe(0);
+    });
+
+    test("a database failure is a JSON 500 and is reported", async () => {
+      const errors: string[] = [];
+      const broken = new Proxy(guarded, {
+        apply() {
+          throw new Error("db down");
+        },
+      });
+      const { feedback } = setup({
+        db: broken,
+        onError: (message) => errors.push(message),
+      });
+      const res = await feedback.handlers.items(post("alex", newFeedback()));
+      expect(res.status).toBe(500);
+      expect((await res.json()).error.code).toBe("server_error");
+      expect(errors).toEqual(["billet-feedback: items request failed"]);
+    });
+  });
+
+  describe("listing a page", () => {
+    test("returns that page's open items, oldest first", async () => {
+      const { feedback } = setup();
+      await feedback.handlers.items(
+        post("alex", newFeedback({ comment: "first" })),
+      );
+      await feedback.handlers.items(
+        post("alex", newFeedback({ comment: "second" })),
+      );
+      await feedback.handlers.items(
+        post("alex", newFeedback({ path: "/other" })),
+      );
+      await setStatus(guarded, 2, "resolved");
+      await feedback.handlers.items(
+        post("alex", newFeedback({ comment: "third" })),
+      );
+
+      const res = await feedback.handlers.items(
+        get(`${PATHS.items}?path=/pricing`),
+      );
+      const { items } = await res.json();
+      expect(items.map((i: { comment: string }) => i.comment)).toEqual([
+        "first",
+        "third",
+      ]);
+    });
+
+    test("needs a valid path", async () => {
+      const { feedback } = setup();
+      const res = await feedback.handlers.items(
+        get(`${PATHS.items}?path=nope`),
+      );
+      expect(res.status).toBe(400);
+    });
+  });
+
+  describe("admin", () => {
+    test("signed-out visitors go to sign in; non-admins get a 404", async () => {
+      const { feedback, calls } = setup();
+      const out = await feedback.handlers.adminList(
+        get(`${PATHS.admin}?status=all`),
+      );
+      expect(out.status).toBe(303);
+      expect(out.headers.get("location")).toBe(
+        `/login?next=${encodeURIComponent(`${PATHS.admin}?status=all`)}`,
+      );
+      expect(
+        (await feedback.handlers.adminList(get(PATHS.admin, "bea"))).status,
+      ).toBe(404);
+      expect(
+        (await feedback.handlers.adminList(get(PATHS.admin, "guest"))).status,
+      ).toBe(303);
+      expect(calls.rendered).toEqual([]);
+    });
+
+    test("lists open items by default, filters by page and status, with copy text", async () => {
+      const { feedback, calls } = setup();
+      await feedback.handlers.items(
+        post("alex", newFeedback({ comment: "a" })),
+      );
+      await feedback.handlers.items(
+        post("alex", newFeedback({ comment: "b", path: "/about" })),
+      );
+      await feedback.handlers.items(
+        post("alex", newFeedback({ comment: "c" })),
+      );
+      await setStatus(guarded, 3, "wont_fix");
+
+      await feedback.handlers.adminList(get(PATHS.admin, "alex"));
+      const all = calls.rendered[0] as AdminPageProps;
+      expect(all.filter).toEqual({ path: null, status: "open" });
+      expect(all.items.map((i) => i.item.comment)).toEqual(["b", "a"]);
+      expect(all.items[0]?.agent).toContain("Feedback #2 on /about");
+      expect(all.items[0]?.github).toContain("# Feedback #2 on /about");
+      expect(all.pageCopy).toBeNull();
+      expect(all.statusCsrfToken).toBe(
+        token("alex", "POST", PATHS.adminStatus),
+      );
+      expect(all.paths).toEqual([
+        { path: "/about", open: 1, total: 1 },
+        { path: "/pricing", open: 1, total: 2 },
+      ]);
+
+      await feedback.handlers.adminList(
+        get(`${PATHS.admin}?path=/pricing&status=all`, "alex"),
+      );
+      const page = calls.rendered[1] as AdminPageProps;
+      expect(page.items.map((i) => i.item.comment)).toEqual(["c", "a"]);
+      expect(page.pageCopy?.count).toBe(1);
+      expect(page.pageCopy?.agent).toContain(
+        "1 open feedback item on /pricing",
+      );
+      expect(page.returnTo).toBe(`${PATHS.admin}?path=/pricing&status=all`);
+    });
+
+    const statusPost = (
+      session: string,
+      fields: Record<string, string>,
+      csrf = true,
+    ) => {
+      const body = new URLSearchParams({
+        ...(csrf ? { _csrf: token(session, "POST", PATHS.adminStatus) } : {}),
+        ...fields,
+      });
+      return new Request(`${BASE}${PATHS.adminStatus}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          origin: BASE,
+          "x-session": session,
+        },
+        body,
+      });
+    };
+
+    test("an admin changes status and goes back to the same filter", async () => {
+      const { feedback, calls } = setup();
+      await feedback.handlers.items(post("alex", newFeedback()));
+      const res = await feedback.handlers.adminStatus(
+        statusPost("alex", {
+          id: "1",
+          status: "resolved",
+          return_to: `${PATHS.admin}?path=/pricing`,
+        }),
+      );
+      expect(res.status).toBe(303);
+      expect(res.headers.get("location")).toBe(`${PATHS.admin}?path=/pricing`);
+      expect(calls.flashes).toEqual(["Feedback #1 updated."]);
+      expect((await rows())[0].status).toBe("resolved");
+    });
+
+    test("never redirects off the admin list", async () => {
+      const { feedback } = setup();
+      await feedback.handlers.items(post("alex", newFeedback()));
+      for (const target of [
+        "https://evil.test/",
+        "//evil.test",
+        "/admin/feedbackx",
+        "/",
+      ]) {
+        const res = await feedback.handlers.adminStatus(
+          statusPost("alex", { id: "1", status: "open", return_to: target }),
+        );
+        expect(res.headers.get("location")).toBe(PATHS.admin);
+      }
+    });
+
+    test("refuses a non-admin, a bad token and a bad status", async () => {
+      const { feedback } = setup();
+      await feedback.handlers.items(post("alex", newFeedback()));
+      expect(
+        (
+          await feedback.handlers.adminStatus(
+            statusPost("bea", { id: "1", status: "resolved" }),
+          )
+        ).status,
+      ).toBe(404);
+      expect(
+        (
+          await feedback.handlers.adminStatus(
+            statusPost("alex", { id: "1", status: "resolved" }, false),
+          )
+        ).status,
+      ).toBe(403);
+      const bad = await feedback.handlers.adminStatus(
+        statusPost("alex", { id: "1", status: "closed" }),
+      );
+      expect(bad.status).toBe(303);
+      expect((await rows())[0].status).toBe("open");
+    });
+  });
+});
