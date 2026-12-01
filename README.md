@@ -1,0 +1,438 @@
+# @alexpricedev/billet-feedback
+
+Page annotation for Billet apps running in **staging**. Reviewers click an element on the live page, pin a comment to it, and draw arrows, boxes and text labels around it. The feedback goes into your app's own Postgres. Platform admins work through it at `/admin/feedback` and copy each item out as instructions for an AI coding agent or as a GitHub issue body.
+
+![The feedback panel open on a Billet page: a heading boxed with an arrow and a "drop a size on tablets" label, numbered pins on the page, and three reviewers' comments in the panel](docs/hero.png)
+
+Nothing leaves the app. There's no third-party script, no second service and no token.
+
+> **Staging only.** `FEEDBACK_ENABLED=true` opens a write surface to anyone who can reach the site, signed in or not. Set it on staging hosts and nowhere else. Putting staging behind basic auth is recommended.
+
+## Copy this to your coding agent
+
+Paste this into your agent (Claude Code, Cursor, etc.):
+
+```text
+Install and wire up @alexpricedev/billet-feedback in this Billet app.
+
+1. Read the package README first:
+   https://github.com/alexpricedev/billet-feedback#readme.
+   Follow its "Wire up a Billet app" section, steps 1 to 7. Adapt the
+   snippets to this repo's file names and signatures where they differ;
+   don't paste blindly.
+
+2. Read this repo's CLAUDE.md or AGENTS.md and follow its conventions.
+   They override anything generic in the package README.
+
+3. readSession must be read-only: it must never create or renew a
+   session. Only startSession may create one.
+
+4. Add a test that with FEEDBACK_ENABLED unset, /feedback/api/session
+   answers 404 and the home page has no feedback.js tag. Run the repo's
+   check and test scripts.
+
+5. Add FEEDBACK_ENABLED and FEEDBACK_POSITION to .env.example,
+   commented out, with a note that the tool is for staging only.
+
+6. Open a PR. Check `git log` for the repo's commit convention first.
+
+Out of scope: turning the flag on anywhere, screenshots, and posting
+tickets to GitHub automatically.
+```
+
+## For AI agents
+
+- **Package**: `@alexpricedev/billet-feedback`
+- **Install**: `bun add @alexpricedev/billet-feedback` (see [step 1](#1-install-and-add-the-migration))
+- **Runtime**: Bun 1.2 or later, PostgreSQL. Uses Bun's `SQL`. `preact` is a peer dependency, for the admin list only.
+- **Env**: `FEEDBACK_ENABLED` (`true` turns it on, staging only) and `FEEDBACK_POSITION` (where the button sits; defaults to `bottom-right`)
+- **Exports**:
+  - `.`: `createFeedback`, the copy formats and the types
+  - `./migration`: `up` and `down`
+  - `./config`: `feedbackEnabled`, `feedbackEnvProblem`, `feedbackPosition` and `POSITION_META`, with no server imports
+  - `./admin`: the `FeedbackAdmin` Preact component
+  - `./overlay`: the browser entry. It mounts itself; `mountOverlay()` returns `destroy()` for tests
+  - `./overlay.css`
+- **Table**: `feedback_item`, created by the package's migration. It alters no other table.
+- **Routes**:
+  - `GET /feedback/api/session`
+  - `GET` and `POST /feedback/api/items`
+  - `POST /feedback/api/items/edit` (an author changing or deleting their own item)
+  - `GET /admin/feedback`
+  - `POST /admin/feedback/status`
+  
+  All of them answer 404 while the flag is off.
+- **Side effects**: none at import. The overlay bundle only reaches a page when the flag is on.
+- **Verify the install**:
+  1. With `FEEDBACK_ENABLED=true`, open any page and click **Feedback**, then **Add feedback**.
+  2. Click an element, write a comment and send it.
+  3. Check that `SELECT path, selector, comment FROM feedback_item` shows the row.
+
+## Leaving feedback
+
+1. Click **Feedback**, then **Add feedback**, then the part of the page your feedback is about. The element is outlined and a pin marks where you clicked.
+2. The panel then has one section per step: **Draw on the page** (optional), **Comment**, and **Your name** if you're not signed in. **Send feedback** and **Cancel** stay pinned to the bottom of the panel.
+3. Draw on the page if it helps:
+   - **Arrow** or **Box**: drag on the page.
+   - **Text**: click where the label should go, then type. **Enter** keeps it and **Esc** drops it. Every label sits in a small box of its own.
+4. Change your drawings before sending:
+   - **Move:** drag any arrow, box or label.
+   - **Select:** click a drawing. It gets a thin white border.
+   - **Resize:** drag the round grips on a selected arrow's ends or a selected box's corners.
+   - **Delete:** press **Backspace**, **Delete** or the selected drawing's bin.
+   - **Deselect:** click anywhere else, or press **Esc**.
+5. Write your comment. If you're not signed in, add your name; it is shown as "Your name (not signed in)".
+6. Press **Send feedback**.
+
+While you're adding or editing feedback, the page itself is frozen: its links, buttons and forms don't respond, so a stray click can't navigate away. Scrolling still works.
+
+**Unsaved work is never thrown away without asking.** **Close**, **Cancel** or **Esc** with unsaved changes asks "Discard your changes?" first, and **Esc** again means keep editing. Leaving or reloading the page brings up the browser's own "Leave site?" prompt. An empty draft closes without asking.
+
+In the panel:
+
+- Every open item on the page has a numbered pin. Click a number, or the item in the list, to see that item's drawings. Only the selected item's drawings are shown, so a busy page stays readable.
+- Items you wrote have **Edit** and **Delete** buttons while they are still open. **Edit** reopens the item with its comment and drawings; press **Save changes** when you're done. **Delete** asks twice.
+- An item whose element has gone from the page is marked "Element no longer found", with a grey pin at its last known position.
+- The **minimise** icon, next to **Close**, tucks the panel away without losing your place: a half-written comment, your drawings and the pins all stay. The button then reads **Show feedback**, or **Show feedback (draft)** if you're part way through.
+- On phones the panel is a sheet across the bottom of the screen, so the page stays visible above it.
+
+## How it works
+
+- **Annotations are data, not screenshots.** For each item the package stores:
+  - the page path
+  - the viewport width
+  - a CSS selector for the element
+  - up to 120 characters of the element's text
+  - where on the element the reviewer clicked, as fractions of its box
+  - any arrows, boxes and text labels, measured in pixels from the element's top-left corner
+  - the comment
+  
+  Because shapes are measured from the element, they follow it when the page reflows.
+- **Finding the element again.** The overlay tries the selector first. If the selector matches an element with different text, it searches for the text, then falls back to the selector's element. When neither finds anything, the item is listed as "Element no longer found" and its pin is drawn at its last known position.
+- **Who can leave feedback.** Anyone who can reach the site while the flag is on.
+  - Signed-in users comment as themselves.
+  - Anyone else gives a name. The name is stored apart from the user link and always shown as "Sam (not signed in)".
+  - Opening the panel is the only thing that creates a guest session. Ordinary page views never do.
+- **Authors can change their own feedback** while it is still open: edit the comment, move, add or delete drawings, or delete the item.
+  - Signed-in authors are matched by user id. Guests are matched by their session, of which only a sha256 hash is stored, so they can edit from the same browser until the session ends.
+  - Once an admin resolves it or marks it won't fix, it is locked. Admins only ever change status, never the text.
+  - Edited items say so, in the panel, the admin list and both copy formats.
+- **What protects the writes.** A new item's POST checks, in order:
+  1. the fork's rate limit
+  2. Billet's `checkCsrf` (Origin, session and a path-bound token)
+  3. a 32 KB body cap
+  4. strict validation of every field
+  5. Billet's proof-of-work captcha, for guests when `CAPTCHA_ENABLED=true`
+
+  An edit or delete goes through the same first four checks with its own token, then must match the author. Someone else's item, a closed one and a missing one all get the same 404.
+- **Untrusted text stays text.**
+  - The overlay writes comments and names with `textContent` only. A test fails the build if `innerHTML` or anything like it appears in the overlay.
+  - The admin list is rendered by Preact, which escapes everything.
+  - Both copy formats put reviewer text inside fences that the text cannot close, labelled as quoted user feedback. An agent reads the comment as data rather than instructions, and a GitHub paste can't @mention anyone.
+- **Billet's CSP is unchanged.** The bundle is served from the app's own origin and only `fetch`es that origin. There are no inline scripts, `blob:` URLs or new hashes.
+
+## Wire up a Billet app
+
+This needs Billet 7.3.0 or later, which has the `BUNDLES` list in `src/server/services/bundles.ts`. Seven files change, plus two lines in your test environment. Your fork edits each of them, as with billet-analytics.
+
+### 1. Install and add the migration
+
+```bash
+bun add @alexpricedev/billet-feedback
+```
+
+To use an unreleased commit, install the git tag instead: `bun add github:alexpricedev/billet-feedback#v0.1.0`.
+
+Add a migration file that re-exports the package's migration. Number it after your last one:
+
+```ts
+// src/server/database/migrations/010_create_feedback.ts
+export { down, up } from "@alexpricedev/billet-feedback/migration";
+```
+
+`feedback_item.user_id` is your user id stored as text, with no foreign key. That lets the migration run on any fork, and dropping the table can't touch account data. A signed-in author's label (their email, below) is copied onto the row when they post.
+
+### 2. Create the feedback service
+
+`src/server/services/feedback.ts`:
+
+```ts
+import { createFeedback, type FeedbackSession } from "@alexpricedev/billet-feedback";
+import type { BunRequest } from "bun";
+import { renderFeedbackAdmin } from "../controllers/admin/feedback";
+import { getSessionContext } from "../middleware/auth";
+import { checkCsrf } from "../middleware/csrf";
+import { rateLimit } from "../middleware/rate-limit";
+import { render404 } from "../utils/errors";
+import { setFlashCookie } from "../utils/flash";
+import { captchaEnabled, issueChallenge, verifyCaptcha } from "./captcha";
+import { createCsrfToken } from "./csrf";
+import { db } from "./database";
+import { log } from "./logger";
+import {
+  getSessionContextFromDB,
+  getSessionIdFromRequest,
+  type SessionContext,
+  setSessionCookie,
+} from "./sessions";
+
+// billet-feedback: staging-only page annotation. Off unless FEEDBACK_ENABLED
+// is "true". Never set it on production.
+
+const toFeedbackSession = (ctx: SessionContext): FeedbackSession | null =>
+  ctx.sessionId
+    ? {
+        sessionId: ctx.sessionId,
+        user: ctx.user
+          ? {
+              id: ctx.user.id,
+              label: ctx.user.email,
+              // Platform admin only. Never an org role.
+              isAdmin: ctx.user.role === "admin",
+            }
+          : null,
+      }
+    : null;
+
+export const feedback = createFeedback<BunRequest>({
+  db,
+  // Read-only: never mints or renews a session.
+  readSession: async (req) => {
+    const id = getSessionIdFromRequest(req);
+    const ctx = id ? await getSessionContextFromDB(id) : null;
+    return ctx ? toFeedbackSession(ctx) : null;
+  },
+  // Only the panel's first request calls this, so a guest session is
+  // created when someone opens the panel, not on every page view.
+  startSession: async (req) => {
+    const ctx = await getSessionContext(req);
+    if (ctx.requiresSetCookie && ctx.sessionId) {
+      setSessionCookie(req, ctx.sessionId);
+    }
+    return toFeedbackSession(ctx);
+  },
+  csrfToken: createCsrfToken,
+  checkCsrf: (req, options) => checkCsrf(req, options),
+  rateLimit: (req) => rateLimit(req, "api-write", 20, 60_000),
+  captcha: { enabled: captchaEnabled, issue: issueChallenge, verify: verifyCaptcha },
+  renderAdmin: renderFeedbackAdmin,
+  notFound: () => render404(),
+  flash: (req, text, type) => setFlashCookie(req, "message", { text, type }),
+  onError: (message, err) =>
+    log.error("feedback", `${message}: ${err instanceof Error ? err.message : String(err)}`),
+});
+```
+
+### 3. Mount the routes
+
+In `src/server/main.ts`, add the routes inside `secureRoutes`, so they get Billet's security headers and error handling:
+
+```ts
+import { feedback } from "./services/feedback";
+
+  routes: secureRoutes({
+    ...appRoutes,
+    ...adminRoutes,
+    ...apiRoutes,
+    ...feedback.routes,
+    ...feedback.adminRoutes,
+  }),
+```
+
+### 4. Render the admin list in your layout
+
+The package checks for a platform admin itself, then calls `renderAdmin`. The page sits inside your own `Layout`, so it gets your nav, theme and flash messages.
+
+`src/server/controllers/admin/feedback.tsx`:
+
+```tsx
+import type { AdminPageProps } from "@alexpricedev/billet-feedback";
+import { FeedbackAdmin } from "@alexpricedev/billet-feedback/admin";
+import type { BunRequest } from "bun";
+import { Flash } from "../../components/flash";
+import { Layout } from "../../components/layouts";
+import { PageHeader } from "../../components/page-header";
+import { toneForMessage } from "../../components/tone";
+import { createCsrfToken } from "../../services/csrf";
+import { getSessionContextFromDB, getSessionIdFromRequest } from "../../services/sessions";
+import { type FlashMessage, getFlashCookie } from "../../utils/flash";
+import { render } from "../../utils/response";
+
+export const renderFeedbackAdmin = async (
+  req: BunRequest,
+  props: AdminPageProps,
+): Promise<Response> => {
+  const sessionId = getSessionIdFromRequest(req);
+  const ctx = sessionId ? await getSessionContextFromDB(sessionId) : null;
+  const csrfToken =
+    ctx?.sessionId && ctx.isAuthenticated
+      ? await createCsrfToken(ctx.sessionId, "POST", "/auth/logout")
+      : undefined;
+  const message = getFlashCookie<Partial<FlashMessage>>(req, "message");
+
+  return render(
+    <Layout title="Feedback" name="admin" noindex user={ctx?.user ?? null} csrfToken={csrfToken}>
+      <PageHeader
+        title="Feedback"
+        description="What reviewers have pinned to pages on this staging site."
+      />
+      {message.text && message.type && (
+        <Flash tone={toneForMessage(message.type)} title={message.text} />
+      )}
+      <FeedbackAdmin {...props} />
+    </Layout>,
+  );
+};
+```
+
+### 5. Add the overlay to the bundle list
+
+In `src/server/services/bundles.ts`, add two entries. Write the check inline, because this file must import nothing:
+
+```ts
+// billet-feedback: staging only.
+const feedbackOn = (): boolean => process.env.FEEDBACK_ENABLED === "true";
+
+export const BUNDLES: readonly Bundle[] = [
+  // …Billet's own entries…
+  {
+    source: "node_modules/@alexpricedev/billet-feedback/src/overlay/index.ts",
+    name: "feedback.js",
+    inLayout: feedbackOn,
+  },
+  {
+    source: "node_modules/@alexpricedev/billet-feedback/src/overlay/overlay.css",
+    name: "feedback.css",
+    inLayout: feedbackOn,
+  },
+];
+```
+
+The build, the dev watchers, fingerprinting and the layout tags all read this list. While the flag is off, neither tag is rendered, so visitors never download the overlay. It is built either way.
+
+### 6. Validate the flag at boot
+
+In `validateEnv()` (`src/server/utils/env.ts`):
+
+```ts
+import { feedbackEnvProblem } from "@alexpricedev/billet-feedback/config";
+
+  // FEEDBACK_ENABLED (billet-feedback) is for staging hosts only.
+  const feedbackIssue = feedbackEnvProblem();
+  if (feedbackIssue) {
+    log.error("env", feedbackIssue);
+    process.exit(1);
+  }
+  if (process.env.FEEDBACK_ENABLED === "true") {
+    log.warn("env", "Feedback tool enabled: staging only, never production");
+  }
+```
+
+Only `"true"` turns it on. Unset or `"false"` means off, and any other value stops the app from booting, so a typo like `yes` can't leave you unsure which state it is in. The same check covers `FEEDBACK_POSITION` (step 7).
+
+Then pin both variables off in `src/server/test-utils/test-env.ts`, next to `DEV_LOGIN`. Bun loads `.env` under tests too, so a developer with the flag on in `.env` would otherwise get the overlay in every rendered page, and Billet's own `bundles.test.ts` fails:
+
+```ts
+  // billet-feedback: a staging `.env` has this on. Off here so pages render
+  // without the overlay unless a test turns it on.
+  FEEDBACK_ENABLED: "false",
+  FEEDBACK_POSITION: "bottom-right",
+```
+
+### 7. Tell the overlay where its button goes
+
+`FEEDBACK_POSITION` puts the Feedback button in a corner of the page or at the bottom middle:
+
+| Value | Button | Panel opens on |
+|---|---|---|
+| `bottom-right` (default) | bottom right | the right |
+| `bottom-left` | bottom left | the left |
+| `top-right` | top right, with the panel below it | the right |
+| `top-left` | top left, with the panel below it | the left |
+| `bottom-center` | bottom middle | the right |
+
+On phones the panel is always a sheet across the bottom of the screen, wherever the button is.
+
+The button is drawn in the browser, so the server hands the setting over in a `<meta>` tag. Add it to `HeadMeta` in `src/server/components/layouts.tsx`:
+
+```tsx
+import {
+  feedbackEnabled,
+  feedbackPosition,
+  POSITION_META,
+} from "@alexpricedev/billet-feedback/config";
+
+      {/* billet-feedback: where its button sits (FEEDBACK_POSITION). */}
+      {feedbackEnabled() && (
+        <meta name={POSITION_META} content={feedbackPosition()} />
+      )}
+```
+
+Without the tag, the button goes bottom right.
+
+## Getting feedback out
+
+`/admin/feedback` lists items newest first, with only open ones showing by default. You can filter it by page and by status (open, resolved, won't fix). Each row has:
+
+- **Copy as agent instructions.** A compact block containing:
+  - the page path and viewport width
+  - the selector
+  - the element's text
+  - where the pin sits and what was drawn
+  - the author
+  - the comment, fenced as quoted user feedback
+- **Copy as GitHub ticket.** A markdown issue body with a title line, how to find the element, the comment and the author. You paste it into GitHub yourself.
+- **Mark resolved** or **Mark won't fix.** A plain form post. You come back to the same filter with a flash message.
+
+When the list is filtered to one page, **Copy all open as agent instructions** copies every open item on that page as a single block.
+
+Copying uses the clipboard API, which browsers only allow on HTTPS (or `localhost`). Over plain HTTP, or when the browser refuses, the text is shown and selected so you can copy it yourself.
+
+## Config
+
+| Option | Default | Change when |
+|---|---|---|
+| `db` | (required) | Never: pass your guarded `db`. |
+| `enabled` | `FEEDBACK_ENABLED === "true"`, read per request | Tests, or a host that decides some other way. |
+| `readSession` | (required) | Must not write. Return `null` when there is no valid session. |
+| `startSession` | (required) | May create a guest session and set its cookie. |
+| `csrfToken` / `checkCsrf` | (required) | Billet's `createCsrfToken` and `checkCsrf`. |
+| `rateLimit` | none | Always pass one in a real app. |
+| `captcha` | none | Pass Billet's captcha to apply it to guests whenever `CAPTCHA_ENABLED=true`. |
+| `renderAdmin` | (required) | Wrap `FeedbackAdmin` in your layout. |
+| `notFound` | plain-text 404 | Pass `render404` so a closed route looks like any other missing page. |
+| `flash` | none | Pass Billet's flash cookie to show status changes. |
+| `loginUrl` | `/login?next=…` | Your sign-in page lives somewhere else. |
+| `onError` | silent | Pass your logger. |
+
+## Not in v1
+
+Screenshots, replies on an item, notifications, and creating tickets automatically. On phones the panel works as a bottom sheet, but drawing with touch hasn't been tested. A later version may add a small separate service that creates GitHub issues from the agent and ticket formats, keeping the token off the Billet app.
+
+Pins and shapes are placed in document coordinates, so on an element with `position: fixed` they drift when the page scrolls.
+
+## Development
+
+```bash
+bun install
+createdb billet-feedback-test
+echo "DATABASE_URL=postgresql://localhost/billet-feedback-test" > .env.test
+bun run check   # biome + tsc
+bun test        # the database tests drop and recreate feedback_item
+```
+
+The tests refuse to start unless `DATABASE_URL` names a database ending in `-test`. The overlay tests run in happy-dom.
+
+### Releasing
+
+Publishing runs in GitHub Actions on a tag, exactly as billet-analytics does:
+
+1. Move the version in `package.json` and add a CHANGELOG section.
+2. Merge, then tag `vX.Y.Z` and push the tag.
+3. `.github/workflows/publish.yml` checks, tests and publishes with npm trusted publishing. There is no `NPM_TOKEN`.
+
+Trusted publishing has to be set up on npm for this package, bound to `publish.yml`, before the first tag.
+
+## License
+
+MIT © Alex Price

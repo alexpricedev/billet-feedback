@@ -1,0 +1,633 @@
+/* billet-feedback overlay and admin list. Uses the app's design tokens where
+   they exist (Billet's base.css), with fallbacks so it still reads on a fork
+   that renamed them. Every class is prefixed bf- to stay out of the app's way. */
+
+.bf-root {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  z-index: 2147483000;
+  font-family: var(--font-sans, system-ui, sans-serif);
+  font-size: 14px;
+  line-height: 1.4;
+  color: var(--text, #171717);
+  /* What reviewers draw with: a clear coral that reads on light and dark pages
+     and isn't mistaken for the app's own error red. */
+  --bf-mark: #e5484d;
+}
+
+.bf-layer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.bf-layer.bf-drawing {
+  pointer-events: auto;
+  cursor: crosshair;
+}
+
+.bf-shape {
+  fill: none;
+  stroke: var(--bf-mark);
+  stroke-width: 3;
+  stroke-linecap: round;
+}
+
+.bf-shape-fill {
+  fill: var(--bf-mark);
+}
+
+.bf-shape-text {
+  fill: var(--bf-mark);
+  font: 600 15px var(--font-sans, system-ui, sans-serif);
+}
+
+/* Every text label sits in a small box of its own. */
+.bf-label-box {
+  fill: var(--surface, #fff);
+  stroke: var(--bf-mark);
+  stroke-width: 1.5;
+}
+
+/* Grab points on a selected arrow's ends and box's corners. */
+.bf-layer .bf-resize {
+  pointer-events: auto;
+  fill: #fff;
+  stroke: var(--bf-mark);
+  stroke-width: 2;
+  filter: drop-shadow(0 1px 1px rgb(0 0 0 / 0.35));
+}
+
+.bf-layer .bf-resize-start,
+.bf-layer .bf-resize-end {
+  cursor: move;
+}
+
+.bf-layer .bf-resize-nw,
+.bf-layer .bf-resize-se {
+  cursor: nwse-resize;
+}
+
+.bf-layer .bf-resize-ne,
+.bf-layer .bf-resize-sw {
+  cursor: nesw-resize;
+}
+
+/* Drawings in the draft can be dragged, even when no tool is on. */
+.bf-movable {
+  pointer-events: auto;
+  cursor: move;
+}
+
+.bf-hit {
+  stroke: transparent;
+  stroke-width: 16;
+  pointer-events: stroke;
+}
+
+/* The selected drawing: a white border under it, with a hairline dark edge
+   so it shows on light pages as well as dark ones. */
+.bf-halo {
+  filter: drop-shadow(0 0 1px rgb(0 0 0 / 0.55));
+}
+
+.bf-halo .bf-shape {
+  stroke: #fff;
+  stroke-width: 6;
+}
+
+.bf-halo .bf-shape-fill {
+  fill: #fff;
+  stroke: #fff;
+  stroke-width: 3;
+  stroke-linejoin: round;
+}
+
+.bf-halo .bf-label-box {
+  fill: #fff;
+  stroke: #fff;
+  stroke-width: 5;
+}
+
+.bf-halo .bf-shape-text {
+  visibility: hidden;
+}
+
+.bf-moving {
+  opacity: 0.8;
+}
+
+.bf-pin {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.bf-layer.bf-drawing .bf-pin,
+.bf-layer.bf-passive .bf-pin {
+  pointer-events: none;
+}
+
+.bf-pin circle {
+  fill: var(--accent, #0070f3);
+  stroke: var(--surface, #fff);
+  stroke-width: 1.5;
+}
+
+.bf-pin text {
+  fill: var(--accent-contrast, #fff);
+  font: 700 12px var(--font-sans, system-ui, sans-serif);
+  text-anchor: middle;
+}
+
+.bf-pin-lost circle {
+  fill: var(--text-muted, #737373);
+  stroke-dasharray: 3 2;
+}
+
+.bf-item-focused .bf-pin circle {
+  r: 14;
+}
+
+.bf-pin-icon {
+  color: #fff;
+  pointer-events: none;
+}
+
+.bf-draft .bf-pin circle {
+  fill: var(--bf-mark);
+}
+
+.bf-layer .bf-delete-handle {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.bf-layer .bf-delete-handle circle {
+  fill: var(--bf-mark);
+  stroke: #fff;
+  stroke-width: 1.5;
+  filter: drop-shadow(0 1px 2px rgb(0 0 0 / 0.35));
+}
+
+.bf-layer .bf-delete-handle svg {
+  color: #fff;
+  pointer-events: none;
+}
+
+.bf-layer .bf-delete-handle:hover circle {
+  fill: #c9333a;
+}
+
+.bf-highlight {
+  position: absolute;
+  pointer-events: none;
+  outline: 2px solid var(--accent, #0070f3);
+  outline-offset: 2px;
+  background: color-mix(in srgb, var(--accent, #0070f3) 8%, transparent);
+  border-radius: 2px;
+}
+
+.bf-picking,
+.bf-picking * {
+  cursor: crosshair;
+}
+
+/* Scoped under .bf-root: the app styles bare `button` (and its :hover/:focus)
+   with selectors that would otherwise outrank a single class. */
+.bf-root .bf-toggle {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  padding: 8px 14px;
+  border: 1px solid var(--accent-border, #b2d4ff);
+  border-radius: var(--radius, 8px);
+  background: var(--accent, #0070f3);
+  color: var(--accent-contrast, #fff);
+  font: 600 14px var(--font-sans, system-ui, sans-serif);
+  box-shadow: var(--shadow-lg, 0 8px 24px rgb(0 0 0 / 0.15));
+  cursor: pointer;
+}
+
+.bf-root .bf-toggle:is(:hover, :focus) {
+  background: var(--accent-hover, #005cc5);
+  border-color: var(--accent-border, #b2d4ff);
+  color: var(--accent-contrast, #fff);
+}
+
+.bf-toggle:focus-visible,
+.bf-btn:focus-visible,
+.bf-input:focus-visible {
+  outline: 2px solid var(--focus-ring, #0070f3);
+  outline-offset: 2px;
+}
+
+.bf-panel {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  bottom: 64px;
+  width: min(360px, calc(100vw - 32px));
+  overflow-y: auto;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border: 1px solid var(--border, #e5e5e5);
+  border-radius: var(--radius-lg, 12px);
+  background: var(--surface, #fff);
+  box-shadow: var(--shadow-lg, 0 8px 24px rgb(0 0 0 / 0.15));
+}
+
+.bf-panel[hidden] {
+  display: none;
+}
+
+/* The compose form: one labelled block per step. */
+.bf-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--radius, 8px);
+  background: var(--surface-subtle, #f5f5f5);
+  border: 1px solid var(--border, #e5e5e5);
+}
+
+.bf-section-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text, #171717);
+}
+
+.bf-optional {
+  font-weight: 400;
+  color: var(--text-muted, #737373);
+}
+
+/* Title and Close stay in view at the top, Send and Cancel at the bottom,
+   however far the form scrolls. The panel's own padding is 16px. */
+/* "Discard your changes?" takes the footer's place until answered. */
+.bf-confirm {
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.bf-confirm-text {
+  flex-basis: 100%;
+  margin: 0 0 4px;
+  font-weight: 600;
+}
+
+.bf-panel-head {
+  position: sticky;
+  top: -16px;
+  z-index: 1;
+  margin: -16px -16px 0;
+  padding: 16px 16px 8px;
+  background: var(--surface, #fff);
+}
+
+.bf-footer {
+  position: sticky;
+  bottom: -16px;
+  z-index: 1;
+  display: flex;
+  gap: 6px;
+  margin: 0 -16px -16px;
+  padding: 12px 16px 16px;
+  background: var(--surface, #fff);
+  border-top: 1px solid var(--border, #e5e5e5);
+}
+
+.bf-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.bf-panel-head-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.bf-panel-head h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.bf-root .bf-btn {
+  padding: 6px 12px;
+  border: 1px solid var(--border-strong, #d4d4d4);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--surface, #fff);
+  color: var(--text, #171717);
+  font: inherit;
+  cursor: pointer;
+}
+
+.bf-root .bf-btn:is(:hover, :focus):not(:disabled) {
+  background: var(--surface-hover, #f2f2f2);
+}
+
+.bf-root .bf-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.bf-root .bf-primary {
+  background: var(--button-primary-bg, var(--accent, #0070f3));
+  border-color: transparent;
+  color: var(--button-primary-fg, #fff);
+}
+
+.bf-root .bf-primary:is(:hover, :focus):not(:disabled) {
+  background: var(--button-primary-bg-hover, var(--accent-hover, #005cc5));
+}
+
+.bf-root .bf-icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  padding: 0;
+}
+
+.bf-own-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.bf-root .bf-small {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.bf-root .bf-danger {
+  border-color: var(--danger, #d92d20);
+  color: var(--danger, #d92d20);
+}
+
+.bf-root .bf-close {
+  padding: 2px 8px;
+}
+
+.bf-tools,
+.bf-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.bf-root .bf-tool-on {
+  background: var(--accent-soft, #eef6ff);
+  border-color: var(--accent-border, #b2d4ff);
+}
+
+.bf-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  border: 1px solid var(--border-control, #8f8f8f);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--input-bg, #fff);
+  color: var(--text, #171717);
+  font: inherit;
+  resize: vertical;
+}
+
+.bf-comment-input {
+  min-height: 120px;
+  font-size: 15px;
+}
+
+.bf-root .bf-input-sm {
+  max-width: 240px;
+  padding: 4px 8px;
+  font-size: 13px;
+}
+
+/* Typed into in place with the Text tool. Matches how the label will look. */
+.bf-root .bf-text-editor {
+  position: absolute;
+  min-width: 160px;
+  padding: 2px 6px;
+  border: 2px solid var(--bf-mark);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--surface, #fff);
+  color: var(--bf-mark);
+  font: 600 15px var(--font-sans, system-ui, sans-serif);
+  box-shadow: var(--shadow-lg, 0 8px 24px rgb(0 0 0 / 0.15));
+  outline: none;
+}
+
+.bf-root .bf-text-editor[hidden] {
+  display: none;
+}
+
+/* An input with its hint underneath: room for the focus ring between them. */
+.bf-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bf-hint,
+.bf-who,
+.bf-empty,
+.bf-status {
+  margin: 0;
+  color: var(--text-secondary, #525252);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.bf-error {
+  color: var(--danger, #d92d20);
+}
+
+.bf-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.bf-entry {
+  display: flex;
+  gap: 10px;
+  padding: 8px;
+  border-radius: var(--radius-sm, 6px);
+  cursor: pointer;
+}
+
+.bf-entry:hover,
+.bf-entry-focused {
+  background: var(--surface-hover, #f2f2f2);
+}
+
+.bf-num {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--accent, #0070f3);
+  color: var(--accent-contrast, #fff);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.bf-num-lost {
+  background: var(--text-muted, #737373);
+}
+
+.bf-entry-body p {
+  margin: 0;
+}
+
+.bf-entry-comment {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.bf-entry-meta {
+  color: var(--text-muted, #737373);
+  font-size: 12px;
+}
+
+/* Admin list (/admin/feedback) */
+
+.bf-admin {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4, 16px);
+}
+
+.bf-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--space-3, 12px);
+}
+
+.bf-filters label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--text-secondary, #525252);
+}
+
+.bf-page-copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3, 12px);
+}
+
+.bf-comment {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-width: 40ch;
+}
+
+.bf-meta {
+  color: var(--text-muted, #737373);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.bf-actions {
+  min-width: 14rem;
+}
+
+.bf-copy {
+  display: contents;
+}
+
+.bf-copy-text {
+  width: 100%;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+}
+
+.bf-status-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+/* FEEDBACK_POSITION: the button's corner, and the panel on the same side.
+   bottom-right is the default set above. */
+.bf-root[data-position="bottom-left"] .bf-toggle {
+  right: auto;
+  left: 16px;
+}
+
+.bf-root[data-position="top-right"] .bf-toggle,
+.bf-root[data-position="top-left"] .bf-toggle {
+  top: 16px;
+  bottom: auto;
+}
+
+.bf-root[data-position="top-left"] .bf-toggle {
+  right: auto;
+  left: 16px;
+}
+
+.bf-root[data-position="bottom-center"] .bf-toggle {
+  right: auto;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.bf-root[data-position$="-left"] .bf-panel {
+  right: auto;
+  left: 16px;
+}
+
+/* A top button sits above the panel rather than under it. */
+.bf-root[data-position^="top-"] .bf-panel {
+  top: 64px;
+  bottom: 16px;
+}
+
+/* Phones: the panel becomes a bottom sheet, so the page (and the element you
+   picked) stays visible above it. Minimise tucks it away entirely. */
+@media (max-width: 640px) {
+  .bf-panel {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: auto;
+    max-height: 45vh;
+    border-bottom: none;
+    border-radius: var(--radius-lg, 12px) var(--radius-lg, 12px) 0 0;
+  }
+
+  /* Whatever FEEDBACK_POSITION says, the sheet is full width at the bottom. */
+  .bf-root[data-position] .bf-panel {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+  }
+
+  /* The sheet has its own Close and Minimise; the toggle would sit on top of it. */
+  .bf-root[data-state="open"] .bf-toggle {
+    display: none;
+  }
+}
