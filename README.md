@@ -123,7 +123,7 @@ In the panel:
 
 ## Wire up a Billet app
 
-This needs Billet 7.3.0 or later, which has the `BUNDLES` list in `src/server/services/bundles.ts`. Seven files change. Your fork edits each of them, as with billet-analytics.
+This needs Billet 7.3.0 or later, which has the `BUNDLES` list in `src/server/services/bundles.ts`. Seven files change, plus two lines in your test environment. Your fork edits each of them, as with billet-analytics.
 
 ### 1. Install and add the migration
 
@@ -319,6 +319,15 @@ import { feedbackEnvProblem } from "@alexpricedev/billet-feedback/config";
 ```
 
 Only `"true"` turns it on. Unset or `"false"` means off, and any other value stops the app from booting, so a typo like `yes` can't leave you unsure which state it is in. The same check covers `FEEDBACK_POSITION` (step 7).
+
+Then pin both variables off in `src/server/test-utils/test-env.ts`, next to `DEV_LOGIN`. Bun loads `.env` under tests too, so a developer with the flag on in `.env` would otherwise get the overlay in every rendered page, and Billet's own `bundles.test.ts` fails:
+
+```ts
+  // billet-feedback: a staging `.env` has this on. Off here so pages render
+  // without the overlay unless a test turns it on.
+  FEEDBACK_ENABLED: "false",
+  FEEDBACK_POSITION: "bottom-right",
+```
 
 ### 7. Tell the overlay where its button goes
 
