@@ -101,6 +101,80 @@ export const readPath = (value: unknown): string | null => {
   return value;
 };
 
+/** The shapes field: absent means none. Problems go into `errors`. */
+const readShapes = (raw: unknown, errors: Record<string, string>): Shape[] => {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw) || raw.length > LIMITS.shapes) {
+    errors.shapes = `Expected at most ${LIMITS.shapes} shapes.`;
+    return [];
+  }
+  const read = raw.map(readShape);
+  if (read.some((s) => s === null)) {
+    errors.shapes = "One of the shapes is not an arrow, box or text box.";
+    return [];
+  }
+  return read as Shape[];
+};
+
+/** The comment field, cleaned. Problems go into `errors`. */
+const readComment = (raw: unknown, errors: Record<string, string>): string => {
+  const comment = typeof raw === "string" ? cleanText(raw).trim() : "";
+  if (comment === "") errors.comment = "Write a comment.";
+  else if (comment.length > LIMITS.comment) {
+    errors.comment = `Keep the comment under ${LIMITS.comment} characters.`;
+  }
+  return comment;
+};
+
+/** A row id: a positive whole number Postgres' BIGSERIAL can hold. */
+export const readId = (value: unknown): number | null =>
+  typeof value === "number" && Number.isSafeInteger(value) && value > 0
+    ? value
+    : typeof value === "string" && /^[1-9]\d{0,15}$/.test(value)
+      ? Number(value)
+      : null;
+
+export type EditRequest =
+  | {
+      action: "update";
+      id: number;
+      comment: string;
+      shapes: Shape[];
+      lastRect: Rect | null;
+    }
+  | { action: "delete"; id: number };
+
+export type EditValidation =
+  | { ok: true; value: EditRequest }
+  | { ok: false; errors: Record<string, string> };
+
+/** An author's change to their own item: new comment and drawings, or delete. */
+export const validateEdit = (raw: unknown): EditValidation => {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return { ok: false, errors: { body: "Expected a JSON object." } };
+  }
+  const b = raw as Record<string, unknown>;
+  const id = readId(b.id);
+  if (id === null) return { ok: false, errors: { id: "Expected an item id." } };
+  if (b.action === "delete")
+    return { ok: true, value: { action: "delete", id } };
+  if (b.action !== "update") {
+    return { ok: false, errors: { action: 'Expected "update" or "delete".' } };
+  }
+  const errors: Record<string, string> = {};
+  const comment = readComment(b.comment, errors);
+  const shapes = readShapes(b.shapes, errors);
+  const lastRect = b.lastRect === undefined ? null : readRect(b.lastRect);
+  if (b.lastRect !== undefined && lastRect === null) {
+    errors.lastRect = "Expected the element's position.";
+  }
+  if (Object.keys(errors).length > 0) return { ok: false, errors };
+  return {
+    ok: true,
+    value: { action: "update", id, comment, shapes, lastRect },
+  };
+};
+
 export const validateNewFeedback = (raw: unknown): ValidationResult => {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     return { ok: false, errors: { body: "Expected a JSON object." } };
@@ -142,29 +216,12 @@ export const validateNewFeedback = (raw: unknown): ValidationResult => {
     errors.anchor = "Expected anchorX and anchorY between 0 and 1.";
   }
 
-  let shapes: Shape[] = [];
-  if (b.shapes !== undefined) {
-    if (!Array.isArray(b.shapes) || b.shapes.length > LIMITS.shapes) {
-      errors.shapes = `Expected at most ${LIMITS.shapes} shapes.`;
-    } else {
-      const read = b.shapes.map(readShape);
-      if (read.some((s) => s === null)) {
-        errors.shapes = "One of the shapes is not an arrow, box or text box.";
-      } else {
-        shapes = read as Shape[];
-      }
-    }
-  }
+  const shapes = readShapes(b.shapes, errors);
 
   const lastRect = readRect(b.lastRect);
   if (lastRect === null) errors.lastRect = "Expected the element's position.";
 
-  const comment =
-    typeof b.comment === "string" ? cleanText(b.comment).trim() : "";
-  if (comment === "") errors.comment = "Write a comment.";
-  else if (comment.length > LIMITS.comment) {
-    errors.comment = `Keep the comment under ${LIMITS.comment} characters.`;
-  }
+  const comment = readComment(b.comment, errors);
 
   let guestName: string | undefined;
   if (b.guestName !== undefined && b.guestName !== null) {

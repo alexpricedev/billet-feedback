@@ -13,6 +13,9 @@
   font-size: 14px;
   line-height: 1.4;
   color: var(--text, #171717);
+  /* What reviewers draw with: a clear coral that reads on light and dark pages
+     and isn't mistaken for the app's own error red. */
+  --bf-mark: #e5484d;
 }
 
 .bf-layer {
@@ -30,22 +33,45 @@
 
 .bf-shape {
   fill: none;
-  stroke: var(--danger, #d92d20);
+  stroke: var(--bf-mark);
   stroke-width: 3;
   stroke-linecap: round;
 }
 
 .bf-shape-fill {
-  fill: var(--danger, #d92d20);
+  fill: var(--bf-mark);
 }
 
 .bf-shape-text {
-  fill: var(--danger, #d92d20);
+  fill: var(--bf-mark);
   font: 600 15px var(--font-sans, system-ui, sans-serif);
   paint-order: stroke;
   stroke: var(--surface, #fff);
   stroke-width: 4px;
   stroke-linejoin: round;
+}
+
+/* Drawings in the draft can be dragged, even when no tool is on. */
+.bf-movable {
+  pointer-events: auto;
+  cursor: move;
+}
+
+.bf-hit {
+  stroke: transparent;
+  stroke-width: 16;
+  pointer-events: stroke;
+}
+
+.bf-selected .bf-shape,
+.bf-selected .bf-shape-text {
+  filter: drop-shadow(
+    0 0 3px color-mix(in srgb, var(--bf-mark) 60%, transparent)
+  );
+}
+
+.bf-moving {
+  opacity: 0.8;
 }
 
 .bf-pin {
@@ -79,8 +105,38 @@
   r: 14;
 }
 
+.bf-pin-icon {
+  color: #fff;
+  pointer-events: none;
+}
+
 .bf-draft .bf-pin circle {
-  fill: var(--danger, #d92d20);
+  fill: var(--bf-mark);
+}
+
+.bf-layer .bf-delete-handle {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.bf-layer .bf-delete-handle circle {
+  fill: var(--surface, #fff);
+  stroke: var(--bf-mark);
+  stroke-width: 1.5;
+}
+
+.bf-layer .bf-delete-handle path {
+  stroke: var(--bf-mark);
+  stroke-width: 1.75;
+  stroke-linecap: round;
+}
+
+.bf-layer .bf-delete-handle:hover circle {
+  fill: var(--bf-mark);
+}
+
+.bf-layer .bf-delete-handle:hover path {
+  stroke: #fff;
 }
 
 .bf-highlight {
@@ -136,7 +192,7 @@
   padding: 16px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   border: 1px solid var(--border, #e5e5e5);
   border-radius: var(--radius-lg, 12px);
   background: var(--surface, #fff);
@@ -152,6 +208,11 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.bf-panel-head-actions {
+  display: flex;
+  gap: 6px;
 }
 
 .bf-panel-head h2 {
@@ -189,6 +250,30 @@
   background: var(--button-primary-bg-hover, var(--accent-hover, #005cc5));
 }
 
+.bf-root .bf-icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  padding: 0;
+}
+
+.bf-own-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.bf-root .bf-small {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.bf-root .bf-danger {
+  border-color: var(--danger, #d92d20);
+  color: var(--danger, #d92d20);
+}
+
 .bf-root .bf-close {
   padding: 2px 8px;
 }
@@ -215,6 +300,65 @@
   color: var(--text, #171717);
   font: inherit;
   resize: vertical;
+}
+
+.bf-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text, #171717);
+}
+
+.bf-comment-input {
+  min-height: 120px;
+  font-size: 15px;
+}
+
+/* The comment and, for a guest, their name share one tinted block. The name
+   sits under a divider with a smaller field: it's who is writing, not what. */
+.bf-message {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  border-radius: var(--radius, 8px);
+  background: var(--surface-subtle, #f5f5f5);
+  border: 1px solid var(--border, #e5e5e5);
+}
+
+.bf-name-field {
+  padding-top: 12px;
+  border-top: 1px solid var(--border, #e5e5e5);
+}
+
+.bf-root .bf-input-sm {
+  max-width: 240px;
+  padding: 4px 8px;
+  font-size: 13px;
+}
+
+/* Typed into in place with the Text tool. Matches how the label will look. */
+.bf-root .bf-text-editor {
+  position: absolute;
+  min-width: 160px;
+  padding: 2px 6px;
+  border: 2px solid var(--bf-mark);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--surface, #fff);
+  color: var(--bf-mark);
+  font: 600 15px var(--font-sans, system-ui, sans-serif);
+  box-shadow: var(--shadow-lg, 0 8px 24px rgb(0 0 0 / 0.15));
+  outline: none;
+}
+
+.bf-root .bf-text-editor[hidden] {
+  display: none;
+}
+
+/* An input with its hint underneath: room for the focus ring between them. */
+.bf-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .bf-hint,
@@ -344,4 +488,67 @@
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
+}
+
+/* FEEDBACK_POSITION: the button's corner, and the panel on the same side.
+   bottom-right is the default set above. */
+.bf-root[data-position="bottom-left"] .bf-toggle {
+  right: auto;
+  left: 16px;
+}
+
+.bf-root[data-position="top-right"] .bf-toggle,
+.bf-root[data-position="top-left"] .bf-toggle {
+  top: 16px;
+  bottom: auto;
+}
+
+.bf-root[data-position="top-left"] .bf-toggle {
+  right: auto;
+  left: 16px;
+}
+
+.bf-root[data-position="bottom-center"] .bf-toggle {
+  right: auto;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.bf-root[data-position$="-left"] .bf-panel {
+  right: auto;
+  left: 16px;
+}
+
+/* A top button sits above the panel rather than under it. */
+.bf-root[data-position^="top-"] .bf-panel {
+  top: 64px;
+  bottom: 16px;
+}
+
+/* Phones: the panel becomes a bottom sheet, so the page (and the element you
+   picked) stays visible above it. Minimise tucks it away entirely. */
+@media (max-width: 640px) {
+  .bf-panel {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: auto;
+    max-height: 45vh;
+    border-bottom: none;
+    border-radius: var(--radius-lg, 12px) var(--radius-lg, 12px) 0 0;
+  }
+
+  /* Whatever FEEDBACK_POSITION says, the sheet is full width at the bottom. */
+  .bf-root[data-position] .bf-panel {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+  }
+
+  /* The sheet has its own Close and Minimise; the toggle would sit on top of it. */
+  .bf-root[data-state="open"] .bf-toggle {
+    display: none;
+  }
 }

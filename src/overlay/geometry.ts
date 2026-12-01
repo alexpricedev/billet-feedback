@@ -120,3 +120,21 @@ export const isTooSmall = (shape: Shape): boolean => {
   }
   return false;
 };
+
+/** A shape shifted by (dx, dy): how a dragged drawing moves. */
+export const translateShape = (shape: Shape, dx: number, dy: number): Shape => {
+  switch (shape.kind) {
+    case "arrow":
+      return {
+        ...shape,
+        x1: round1(shape.x1 + dx),
+        y1: round1(shape.y1 + dy),
+        x2: round1(shape.x2 + dx),
+        y2: round1(shape.y2 + dy),
+      };
+    case "box":
+      return { ...shape, x: round1(shape.x + dx), y: round1(shape.y + dy) };
+    case "text":
+      return { ...shape, x: round1(shape.x + dx), y: round1(shape.y + dy) };
+  }
+};

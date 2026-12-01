@@ -8,6 +8,7 @@ import {
   isTooSmall,
   toAbsolute,
   toRelative,
+  translateShape,
 } from "../src/overlay/geometry";
 import { mountOverlay } from "../src/overlay/overlay";
 import {
@@ -157,6 +158,35 @@ describe("geometry", () => {
     );
   });
 
+  test("moving a drawing shifts every point by the same amount", () => {
+    expect(
+      translateShape({ kind: "arrow", x1: 0, y1: 0, x2: 10, y2: 5 }, 3, -2),
+    ).toEqual({
+      kind: "arrow",
+      x1: 3,
+      y1: -2,
+      x2: 13,
+      y2: 3,
+    });
+    expect(
+      translateShape({ kind: "box", x: 1, y: 1, width: 20, height: 9 }, 5, 5),
+    ).toEqual({
+      kind: "box",
+      x: 6,
+      y: 6,
+      width: 20,
+      height: 9,
+    });
+    expect(
+      translateShape({ kind: "text", x: 0, y: 0, text: "hi" }, -4, 8),
+    ).toEqual({
+      kind: "text",
+      x: -4,
+      y: 8,
+      text: "hi",
+    });
+  });
+
   test("an arrowhead's tip is the arrow's end", () => {
     expect(arrowHead(0, 0, 100, 0).startsWith("100,0 ")).toBe(true);
   });
@@ -211,7 +241,12 @@ describe("the overlay", () => {
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
         if (url.startsWith(PATHS.session)) {
-          return Response.json({ user: null, csrfToken: "tok", captcha: null });
+          return Response.json({
+            user: null,
+            csrfToken: "tok",
+            editToken: "edit-tok",
+            captcha: null,
+          });
         }
         if (url.startsWith(PATHS.items) && (init?.method ?? "GET") === "GET") {
           return Response.json({
@@ -221,6 +256,7 @@ describe("the overlay", () => {
                 selector: "#hero",
                 textSnippet: "Welcome",
                 comment: '<img src=x onerror="alert(1)">',
+                mine: true,
               }),
               item({
                 id: 2,
@@ -237,6 +273,21 @@ describe("the overlay", () => {
           headers: init?.headers as Record<string, string>,
           body,
         });
+        if (url === PATHS.itemEdit) {
+          return body.action === "delete"
+            ? Response.json({ deleted: body.id })
+            : Response.json({
+                item: item({
+                  id: body.id,
+                  selector: "#hero",
+                  textSnippet: "Welcome",
+                  comment: body.comment,
+                  shapes: body.shapes,
+                  editedAt: "2026-12-01T10:00:00.000Z",
+                  mine: true,
+                }),
+              });
+        }
         return Response.json(
           {
             item: item({
@@ -274,6 +325,15 @@ describe("the overlay", () => {
     expect(overlay.root.querySelector(".bf-toggle")?.textContent).toBe(
       "Feedback (2)",
     );
+    // Drawings show only for the selected item; pins always do.
+    expect(overlay.root.querySelectorAll(".bf-layer .bf-shape")).toHaveLength(
+      0,
+    );
+    expect(overlay.root.querySelectorAll(".bf-layer .bf-pin")).toHaveLength(2);
+    (overlay.root.querySelector('[data-item="1"]') as HTMLElement).click();
+    expect(
+      overlay.root.querySelectorAll(".bf-layer .bf-shape").length,
+    ).toBeGreaterThan(0);
     overlay.root.remove();
   });
 
@@ -335,6 +395,296 @@ describe("the overlay", () => {
     });
     expect(overlay.state.mode).toBe("browsing");
     expect(overlay.state.placed.map((p) => p.item.id)).toEqual([1, 2, 3]);
+    overlay.root.remove();
+  });
+
+  test("text labels: click the page first, then type in place", async () => {
+    page(`<main><p class="lede">Pick me</p></main>`);
+    const overlay = mountOverlay({ path: "/pricing" });
+    overlay.open();
+    await settle();
+    const buttonNamed = (name: string) =>
+      Array.from(overlay.root.querySelectorAll("button")).find(
+        (b) => b.textContent === name,
+      ) as HTMLButtonElement;
+    buttonNamed("Add feedback").click();
+    (document.querySelector("p.lede") as HTMLElement).dispatchEvent(
+      new MouseEvent("click", { bubbles: true, cancelable: true }),
+    );
+    buttonNamed("Text").click();
+    // No text field in the panel: the label is typed where you click.
+    expect(
+      overlay.root.querySelector('.bf-panel input[aria-label="Text label"]'),
+    ).toBeNull();
+
+    const layer = overlay.root.querySelector(".bf-layer") as Element;
+    const editor = overlay.root.querySelector(
+      ".bf-text-editor",
+    ) as HTMLInputElement;
+    expect(editor.hidden).toBe(true);
+    layer.dispatchEvent(
+      new PointerEvent("pointerdown", { bubbles: true, cancelable: true }),
+    );
+    expect(editor.hidden).toBe(false);
+    editor.value = "too big";
+    editor.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+    expect(editor.hidden).toBe(true);
+    expect(overlay.state.draft?.shapes).toEqual([
+      expect.objectContaining({ kind: "text", text: "too big" }),
+    ]);
+
+    // Escape drops only the label being typed, not the whole draft.
+    layer.dispatchEvent(
+      new PointerEvent("pointerdown", { bubbles: true, cancelable: true }),
+    );
+    editor.value = "never mind";
+    editor.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+    expect(overlay.state.mode).toBe("composing");
+    expect(overlay.state.draft?.shapes).toHaveLength(1);
+    overlay.root.remove();
+  });
+
+  test("drag a drawing in the draft to move it", async () => {
+    page(`<main><p class="lede">Pick me</p></main>`);
+    const overlay = mountOverlay({ path: "/pricing" });
+    overlay.open();
+    await settle();
+    const buttonNamed = (name: string) =>
+      Array.from(overlay.root.querySelectorAll("button")).find(
+        (b) => b.textContent === name,
+      ) as HTMLButtonElement;
+    buttonNamed("Add feedback").click();
+    (document.querySelector("p.lede") as HTMLElement).dispatchEvent(
+      new MouseEvent("click", { bubbles: true, cancelable: true }),
+    );
+    // Add a label, then put the tool down: moving works with no tool on.
+    buttonNamed("Text").click();
+    const layer = overlay.root.querySelector(".bf-layer") as Element;
+    const editor = overlay.root.querySelector(
+      ".bf-text-editor",
+    ) as HTMLInputElement;
+    layer.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        bubbles: true,
+        cancelable: true,
+        clientX: 10,
+        clientY: 10,
+      }),
+    );
+    editor.value = "move me";
+    editor.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+    buttonNamed("Text").click();
+    const before = overlay.state.draft?.shapes[0];
+    expect(before?.kind).toBe("text");
+
+    const handle = overlay.root.querySelector(".bf-movable") as Element;
+    const at = (type: string, x: number, y: number) =>
+      new PointerEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        clientX: x,
+        clientY: y,
+      });
+    handle.dispatchEvent(at("pointerdown", 10, 10));
+    layer.dispatchEvent(at("pointermove", 60, 40));
+    layer.dispatchEvent(at("pointerup", 60, 40));
+
+    const after = overlay.state.draft?.shapes[0];
+    expect(overlay.state.draft?.shapes).toHaveLength(1);
+    if (before?.kind === "text" && after?.kind === "text") {
+      expect(after.x - before.x).toBe(50);
+      expect(after.y - before.y).toBe(30);
+      expect(after.text).toBe("move me");
+    }
+    overlay.root.remove();
+  });
+
+  test("select a drawing, then delete it with × or the Delete key", async () => {
+    page(`<main><p class="lede">Pick me</p></main>`);
+    const overlay = mountOverlay({ path: "/pricing" });
+    overlay.open();
+    await settle();
+    const buttonNamed = (name: string) =>
+      Array.from(overlay.root.querySelectorAll("button")).find(
+        (b) => b.textContent === name,
+      ) as HTMLButtonElement | undefined;
+    buttonNamed("Add feedback")?.click();
+    (document.querySelector("p.lede") as HTMLElement).dispatchEvent(
+      new MouseEvent("click", { bubbles: true, cancelable: true }),
+    );
+    expect(buttonNamed("Undo")).toBeUndefined();
+
+    // Two labels.
+    buttonNamed("Text")?.click();
+    const layer = overlay.root.querySelector(".bf-layer") as Element;
+    const editor = overlay.root.querySelector(
+      ".bf-text-editor",
+    ) as HTMLInputElement;
+    const press = (el: Element, x: number, y: number) =>
+      el.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          cancelable: true,
+          clientX: x,
+          clientY: y,
+        }),
+      );
+    for (const [text, y] of [
+      ["one", 10],
+      ["two", 60],
+    ] as const) {
+      press(layer, 10, y);
+      editor.value = text;
+      editor.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+      );
+    }
+    buttonNamed("Text")?.click();
+    expect(overlay.state.draft?.shapes).toHaveLength(2);
+    expect(overlay.root.querySelector(".bf-delete-handle")).toBeNull();
+
+    // Select the first: its × appears; pressing it removes just that one.
+    press(
+      overlay.root.querySelector('.bf-movable[data-index="0"]') as Element,
+      10,
+      10,
+    );
+    layer.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+    const handle = overlay.root.querySelector(".bf-delete-handle") as Element;
+    expect(handle).not.toBeNull();
+    press(handle.querySelector("circle") as Element, 0, 0);
+    expect(
+      overlay.state.draft?.shapes.map((s) => s.kind === "text" && s.text),
+    ).toEqual(["two"]);
+
+    // Select the other, then the Delete key.
+    press(
+      overlay.root.querySelector('.bf-movable[data-index="0"]') as Element,
+      10,
+      60,
+    );
+    layer.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Delete", bubbles: true }),
+    );
+    expect(overlay.state.draft?.shapes).toEqual([]);
+    expect(overlay.state.mode).toBe("composing");
+    overlay.root.remove();
+  });
+
+  test("the button goes where the layout's meta tag says", () => {
+    const meta = document.createElement("meta");
+    meta.name = "billet-feedback-position";
+    meta.content = "top-left";
+    document.head.append(meta);
+    try {
+      const overlay = mountOverlay({ path: "/" });
+      expect(overlay.root.dataset.position).toBe("top-left");
+      overlay.root.remove();
+      meta.content = "nowhere";
+      const fallback = mountOverlay({ path: "/" });
+      expect(fallback.root.dataset.position).toBe("bottom-right");
+      fallback.root.remove();
+    } finally {
+      meta.remove();
+    }
+  });
+
+  test("minimise hides the panel but keeps the draft", async () => {
+    page(`<main><p class="lede">Pick me</p></main>`);
+    const overlay = mountOverlay({ path: "/pricing" });
+    overlay.open();
+    await settle();
+    const buttonNamed = (name: string) =>
+      Array.from(overlay.root.querySelectorAll("button")).find(
+        (b) => b.textContent === name,
+      ) as HTMLButtonElement;
+    buttonNamed("Add feedback").click();
+    (document.querySelector("p.lede") as HTMLElement).dispatchEvent(
+      new MouseEvent("click", { bubbles: true, cancelable: true }),
+    );
+    const panel = overlay.root.querySelector(".bf-panel") as HTMLElement;
+    const toggle = overlay.root.querySelector(
+      ".bf-toggle",
+    ) as HTMLButtonElement;
+
+    (
+      overlay.root.querySelector(
+        'button[aria-label="Minimise feedback panel"]',
+      ) as HTMLButtonElement
+    ).click();
+    expect(panel.hidden).toBe(true);
+    expect(overlay.root.dataset.state).toBe("minimised");
+    expect(overlay.state.mode).toBe("composing");
+    expect(overlay.state.draft).not.toBeNull();
+    expect(toggle.textContent).toBe("Show feedback (draft)");
+
+    toggle.click();
+    expect(panel.hidden).toBe(false);
+    expect(overlay.root.dataset.state).toBe("open");
+    expect(overlay.state.draft?.textSnippet).toBe("Pick me");
+    overlay.root.remove();
+  });
+
+  test("edit and delete your own items; others have no buttons", async () => {
+    page(`<main><h1 id="hero">Welcome</h1></main>`);
+    const overlay = mountOverlay({ path: "/pricing" });
+    overlay.open();
+    await settle();
+    const own = overlay.root.querySelector('[data-item="1"] .bf-own-actions');
+    expect(own).not.toBeNull();
+    expect(
+      overlay.root.querySelector('[data-item="2"] .bf-own-actions'),
+    ).toBeNull();
+    const buttonNamed = (name: string) =>
+      Array.from(overlay.root.querySelectorAll("button")).find(
+        (b) => b.textContent === name,
+      ) as HTMLButtonElement;
+
+    buttonNamed("Edit").click();
+    expect(overlay.state.mode).toBe("composing");
+    expect(overlay.root.querySelector(".bf-panel h2")?.textContent).toBe(
+      "Edit feedback",
+    );
+    // No name field when editing: the author doesn't change.
+    expect(
+      overlay.root.querySelector('input[aria-label="Your name"]'),
+    ).toBeNull();
+    const textarea = overlay.root.querySelector(
+      "#bf-comment",
+    ) as HTMLTextAreaElement;
+    expect(textarea.value).toBe('<img src=x onerror="alert(1)">');
+    textarea.value = "Reworded";
+    textarea.dispatchEvent(new Event("input"));
+    buttonNamed("Save changes").click();
+    await settle();
+    expect(posted.at(-1)?.url).toBe(PATHS.itemEdit);
+    expect(posted.at(-1)?.headers["X-CSRF-Token"]).toBe("edit-tok");
+    expect(posted.at(-1)?.body).toMatchObject({
+      action: "update",
+      id: 1,
+      comment: "Reworded",
+    });
+    expect(overlay.state.mode).toBe("browsing");
+    expect(
+      overlay.root.querySelector('[data-item="1"]')?.textContent,
+    ).toContain("edited");
+
+    // Delete asks twice.
+    buttonNamed("Delete").click();
+    expect(posted.at(-1)?.body).toMatchObject({ action: "update" });
+    buttonNamed("Confirm delete").click();
+    await settle();
+    expect(posted.at(-1)?.body).toEqual({ action: "delete", id: 1 });
+    expect(overlay.state.placed.map((p) => [p.item.id, p.number])).toEqual([
+      [2, 1],
+    ]);
     overlay.root.remove();
   });
 

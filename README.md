@@ -1,6 +1,6 @@
 # @alexpricedev/billet-feedback
 
-Page annotation for Billet apps running in **staging**. Reviewers click an element on the live page, pin a comment to it, and draw arrows, boxes and text boxes around it. The feedback goes into your app's own Postgres. Platform admins work through it at `/admin/feedback` and copy each item out as instructions for an AI coding agent or as a GitHub issue body.
+Page annotation for Billet apps running in **staging**. Reviewers click an element on the live page, pin a comment to it, and draw arrows, boxes and text labels around it. The feedback goes into your app's own Postgres. Platform admins work through it at `/admin/feedback` and copy each item out as instructions for an AI coding agent or as a GitHub issue body.
 
 Nothing leaves the app. There's no third-party script, no second service and no token.
 
@@ -15,7 +15,7 @@ Install and wire up @alexpricedev/billet-feedback in this Billet app.
 
 1. Read the package README first:
    https://github.com/alexpricedev/billet-feedback#readme.
-   Follow its "Wire up a Billet app" section, steps 1 to 6. Adapt the
+   Follow its "Wire up a Billet app" section, steps 1 to 7. Adapt the
    snippets to this repo's file names and signatures where they differ;
    don't paste blindly.
 
@@ -29,8 +29,8 @@ Install and wire up @alexpricedev/billet-feedback in this Billet app.
    answers 404 and the home page has no feedback.js tag. Run the repo's
    check and test scripts.
 
-5. Add FEEDBACK_ENABLED to .env.example, commented out, with a note
-   that it is for staging only.
+5. Add FEEDBACK_ENABLED and FEEDBACK_POSITION to .env.example,
+   commented out, with a note that the tool is for staging only.
 
 6. Open a PR. Check `git log` for the repo's commit convention first.
 
@@ -43,10 +43,11 @@ tickets to GitHub automatically.
 - **Package**: `@alexpricedev/billet-feedback`
 - **Install**: `bun add @alexpricedev/billet-feedback` (see [step 1](#1-install-and-add-the-migration))
 - **Runtime**: Bun 1.2 or later, PostgreSQL. Uses Bun's `SQL`. `preact` is a peer dependency, for the admin list only.
+- **Env**: `FEEDBACK_ENABLED` (`true` turns it on, staging only) and `FEEDBACK_POSITION` (where the button sits; defaults to `bottom-right`)
 - **Exports**:
   - `.`: `createFeedback`, the copy formats and the types
   - `./migration`: `up` and `down`
-  - `./config`: `feedbackEnabled` and `feedbackEnvProblem`, which import nothing
+  - `./config`: `feedbackEnabled`, `feedbackEnvProblem`, `feedbackPosition` and `POSITION_META`, with no server imports
   - `./admin`: the `FeedbackAdmin` Preact component
   - `./overlay`: the browser entry
   - `./overlay.css`
@@ -54,6 +55,7 @@ tickets to GitHub automatically.
 - **Routes**:
   - `GET /feedback/api/session`
   - `GET` and `POST /feedback/api/items`
+  - `POST /feedback/api/items/edit` (an author changing or deleting their own item)
   - `GET /admin/feedback`
   - `POST /admin/feedback/status`
   
@@ -64,6 +66,26 @@ tickets to GitHub automatically.
   2. Click an element, write a comment and send it.
   3. Check that `SELECT path, selector, comment FROM feedback_item` shows the row.
 
+## Leaving feedback
+
+1. Click **Feedback**, then **Add feedback**, then the part of the page your feedback is about. The element is outlined and a pin marks where you clicked.
+2. Draw on the page if it helps. Each drawing is optional:
+   - **Arrow** or **Box**: drag on the page.
+   - **Text**: click where the label should go, then type. **Enter** keeps it and **Esc** drops it.
+3. Change your drawings before sending:
+   - Drag any arrow, box or label to move it.
+   - Click one to select it, then press its **×** or the **Delete** key to remove it. **Esc** deselects.
+4. Write your comment. If you're not signed in, add your name; it is shown as "Your name (not signed in)".
+5. Press **Send feedback**.
+
+In the panel:
+
+- Every open item on the page has a numbered pin. Click a number, or the item in the list, to see that item's drawings. Only the selected item's drawings are shown, so a busy page stays readable.
+- Items you wrote have **Edit** and **Delete** buttons while they are still open. **Delete** asks twice.
+- An item whose element has gone from the page is marked "Element no longer found", with a grey pin at its last known position.
+- The **minimise** icon, next to **Close**, tucks the panel away without losing your place: a half-written comment, your drawings and the pins all stay. The button then reads **Show feedback**, or **Show feedback (draft)** if you're part way through.
+- On phones the panel is a sheet across the bottom of the screen, so the page stays visible above it.
+
 ## How it works
 
 - **Annotations are data, not screenshots.** For each item the package stores:
@@ -72,7 +94,7 @@ tickets to GitHub automatically.
   - a CSS selector for the element
   - up to 120 characters of the element's text
   - where on the element the reviewer clicked, as fractions of its box
-  - any arrows, boxes and text boxes, measured in pixels from the element's top-left corner
+  - any arrows, boxes and text labels, measured in pixels from the element's top-left corner
   - the comment
   
   Because shapes are measured from the element, they follow it when the page reflows.
@@ -81,12 +103,18 @@ tickets to GitHub automatically.
   - Signed-in users comment as themselves.
   - Anyone else gives a name. The name is stored apart from the user link and always shown as "Sam (not signed in)".
   - Opening the panel is the only thing that creates a guest session. Ordinary page views never do.
-- **What protects the write.** The POST checks, in order:
+- **Authors can change their own feedback** while it is still open: edit the comment, move, add or delete drawings, or delete the item.
+  - Signed-in authors are matched by user id. Guests are matched by their session, of which only a sha256 hash is stored, so they can edit from the same browser until the session ends.
+  - Once an admin resolves it or marks it won't fix, it is locked. Admins only ever change status, never the text.
+  - Edited items say so, in the panel, the admin list and both copy formats.
+- **What protects the writes.** A new item's POST checks, in order:
   1. the fork's rate limit
   2. Billet's `checkCsrf` (Origin, session and a path-bound token)
   3. a 32 KB body cap
   4. strict validation of every field
   5. Billet's proof-of-work captcha, for guests when `CAPTCHA_ENABLED=true`
+
+  An edit or delete goes through the same first four checks with its own token, then must match the author. Someone else's item, a closed one and a missing one all get the same 404.
 - **Untrusted text stays text.**
   - The overlay writes comments and names with `textContent` only. A test fails the build if `innerHTML` or anything like it appears in the overlay.
   - The admin list is rendered by Preact, which escapes everything.
@@ -95,7 +123,7 @@ tickets to GitHub automatically.
 
 ## Wire up a Billet app
 
-This needs Billet 7.3.0 or later, which has the `BUNDLES` list in `src/server/services/bundles.ts`. Six files change. Your fork edits each of them, as with billet-analytics.
+This needs Billet 7.3.0 or later, which has the `BUNDLES` list in `src/server/services/bundles.ts`. Seven files change. Your fork edits each of them, as with billet-analytics.
 
 ### 1. Install and add the migration
 
@@ -290,7 +318,38 @@ import { feedbackEnvProblem } from "@alexpricedev/billet-feedback/config";
   }
 ```
 
-Only `"true"` turns it on. Unset or `"false"` means off, and any other value stops the app from booting, so a typo like `yes` can't leave you unsure which state it is in.
+Only `"true"` turns it on. Unset or `"false"` means off, and any other value stops the app from booting, so a typo like `yes` can't leave you unsure which state it is in. The same check covers `FEEDBACK_POSITION` (step 7).
+
+### 7. Tell the overlay where its button goes
+
+`FEEDBACK_POSITION` puts the Feedback button in a corner of the page or at the bottom middle:
+
+| Value | Button | Panel opens on |
+|---|---|---|
+| `bottom-right` (default) | bottom right | the right |
+| `bottom-left` | bottom left | the left |
+| `top-right` | top right, with the panel below it | the right |
+| `top-left` | top left, with the panel below it | the left |
+| `bottom-center` | bottom middle | the right |
+
+On phones the panel is always a sheet across the bottom of the screen, wherever the button is.
+
+The button is drawn in the browser, so the server hands the setting over in a `<meta>` tag. Add it to `HeadMeta` in `src/server/components/layouts.tsx`:
+
+```tsx
+import {
+  feedbackEnabled,
+  feedbackPosition,
+  POSITION_META,
+} from "@alexpricedev/billet-feedback/config";
+
+      {/* billet-feedback: where its button sits (FEEDBACK_POSITION). */}
+      {feedbackEnabled() && (
+        <meta name={POSITION_META} content={feedbackPosition()} />
+      )}
+```
+
+Without the tag, the button goes bottom right.
 
 ## Getting feedback out
 
@@ -329,7 +388,7 @@ Copying uses the clipboard API, which browsers only allow on HTTPS (or `localhos
 
 ## Not in v1
 
-Screenshots, replies on an item, notifications, annotating on mobile, and creating tickets automatically. A later version may add a small separate service that creates GitHub issues from the agent and ticket formats, keeping the token off the Billet app.
+Screenshots, replies on an item, notifications, and creating tickets automatically. On phones the panel works as a bottom sheet, but drawing with touch hasn't been tested. A later version may add a small separate service that creates GitHub issues from the agent and ticket formats, keeping the token off the Billet app.
 
 Pins and shapes are placed in document coordinates, so on an element with `position: fixed` they drift when the page scrolls.
 

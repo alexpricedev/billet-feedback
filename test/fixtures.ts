@@ -28,6 +28,7 @@ export const item = (overrides: Partial<FeedbackItem> = {}): FeedbackItem => {
     status: "open",
     createdAt: "2026-11-30T10:00:00.000Z",
     updatedAt: "2026-11-30T10:00:00.000Z",
+    editedAt: null,
     ...overrides,
   };
 };

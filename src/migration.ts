@@ -23,9 +23,13 @@ export const up = async (db: SQL): Promise<void> => {
       user_id TEXT,
       user_label TEXT,
       guest_name TEXT,
+      -- sha256 of a guest's session id, so they can edit their own items from
+      -- the same browser. Never the raw id.
+      session_hash TEXT,
       status TEXT NOT NULL DEFAULT 'open',
       created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
       updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      edited_at TIMESTAMPTZ,
       CONSTRAINT feedback_item_status_check
         CHECK (status IN ('open', 'resolved', 'wont_fix')),
       CONSTRAINT feedback_item_author_check

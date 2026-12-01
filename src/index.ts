@@ -3,6 +3,9 @@ export {
   FEEDBACK_ENV_VAR,
   feedbackEnabled,
   feedbackEnvProblem,
+  feedbackPosition,
+  POSITION_ENV_VAR,
+  POSITION_META,
 } from "./config";
 export {
   type CsrfResult,

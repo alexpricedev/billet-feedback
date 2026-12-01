@@ -1,4 +1,4 @@
-import type { SQL } from "bun";
+import { CryptoHasher, type SQL } from "bun";
 import type {
   FeedbackItem,
   FeedbackStatus,
@@ -26,15 +26,32 @@ type Row = {
   user_id: string | null;
   user_label: string | null;
   guest_name: string | null;
+  session_hash: string | null;
   status: FeedbackStatus;
   created_at: Date;
   updated_at: Date;
+  edited_at: Date | null;
 };
+
+/** Who is asking, for "is this mine?". Either part may be missing. */
+export interface Owner {
+  userId: string | null;
+  sessionHash: string | null;
+}
+
+/** A guest's session id is stored only as this hash, never as itself. */
+export const hashSession = (sessionId: string): string =>
+  new CryptoHasher("sha256").update(sessionId).digest("hex");
+
+const isMine = (row: Row, owner: Owner | null): boolean =>
+  !!owner &&
+  ((owner.userId !== null && row.user_id === owner.userId) ||
+    (owner.sessionHash !== null && row.session_hash === owner.sessionHash));
 
 const json = <T>(value: T | string): T =>
   typeof value === "string" ? (JSON.parse(value) as T) : value;
 
-export const toItem = (row: Row): FeedbackItem => ({
+export const toItem = (row: Row, owner: Owner | null = null): FeedbackItem => ({
   id: Number(row.id),
   path: row.path,
   viewportWidth: row.viewport_width,
@@ -52,11 +69,13 @@ export const toItem = (row: Row): FeedbackItem => ({
   status: row.status,
   createdAt: new Date(row.created_at).toISOString(),
   updatedAt: new Date(row.updated_at).toISOString(),
+  editedAt: row.edited_at ? new Date(row.edited_at).toISOString() : null,
+  mine: row.status === "open" && isMine(row, owner),
 });
 
 export type Author =
   | { userId: string; userLabel: string }
-  | { guestName: string };
+  | { guestName: string; sessionHash: string };
 
 export const insertItem = async (
   db: SQL,
@@ -66,26 +85,29 @@ export const insertItem = async (
   const userId = "userId" in author ? author.userId : null;
   const userLabel = "userId" in author ? author.userLabel : null;
   const guestName = "guestName" in author ? author.guestName : null;
+  const sessionHash = "sessionHash" in author ? author.sessionHash : null;
   const rows = (await db`
     INSERT INTO feedback_item (
       path, viewport_width, selector, text_snippet, anchor_x, anchor_y,
-      shapes, last_rect, comment, user_id, user_label, guest_name
+      shapes, last_rect, comment, user_id, user_label, guest_name, session_hash
     ) VALUES (
       ${item.path}, ${item.viewportWidth}, ${item.selector}, ${item.textSnippet},
       ${item.anchorX}, ${item.anchorY},
       ${JSON.stringify(item.shapes)}::text::jsonb,
       ${JSON.stringify(item.lastRect)}::text::jsonb,
-      ${item.comment}, ${userId}, ${userLabel}, ${guestName}
+      ${item.comment}, ${userId}, ${userLabel}, ${guestName}, ${sessionHash}
     )
     RETURNING *
   `) as Row[];
-  return toItem(rows[0] as Row);
+  const owner: Owner = { userId, sessionHash };
+  return toItem(rows[0] as Row, owner);
 };
 
 /** The open items on one page, oldest first, so pin numbers stay stable. */
 export const openItemsForPath = async (
   db: SQL,
   path: string,
+  owner: Owner | null = null,
 ): Promise<FeedbackItem[]> => {
   const rows = (await db`
     SELECT * FROM feedback_item
@@ -93,7 +115,61 @@ export const openItemsForPath = async (
     ORDER BY id
     LIMIT 200
   `) as Row[];
-  return rows.map(toItem);
+  return rows.map((row) => toItem(row, owner));
+};
+
+/**
+ * Change an author's own open item. Null when there is no such item, it isn't
+ * theirs, or it is no longer open: the caller answers all three the same way.
+ */
+export const updateOwnItem = async (
+  db: SQL,
+  owner: Owner,
+  change: {
+    id: number;
+    comment: string;
+    shapes: Shape[];
+    lastRect: Rect | null;
+  },
+): Promise<FeedbackItem | null> => {
+  const { userId, sessionHash } = owner;
+  const lastRect = change.lastRect ? JSON.stringify(change.lastRect) : null;
+  const rows = (await db`
+    UPDATE feedback_item SET
+      comment = ${change.comment},
+      shapes = ${JSON.stringify(change.shapes)}::text::jsonb,
+      last_rect = COALESCE(${lastRect}::text::jsonb, last_rect),
+      edited_at = now(),
+      updated_at = now()
+    WHERE id = ${change.id}
+      AND status = 'open'
+      AND (
+        (${userId}::text IS NOT NULL AND user_id = ${userId})
+        OR (${sessionHash}::text IS NOT NULL AND session_hash = ${sessionHash})
+      )
+    RETURNING *
+  `) as Row[];
+  return rows[0] ? toItem(rows[0], owner) : null;
+};
+
+/** Delete an author's own open item. False under the same conditions as above. */
+export const deleteOwnItem = async (
+  db: SQL,
+  owner: Owner,
+  id: number,
+): Promise<boolean> => {
+  const { userId, sessionHash } = owner;
+  const rows = (await db`
+    DELETE FROM feedback_item
+    WHERE id = ${id}
+      AND status = 'open'
+      AND (
+        (${userId}::text IS NOT NULL AND user_id = ${userId})
+        OR (${sessionHash}::text IS NOT NULL AND session_hash = ${sessionHash})
+      )
+    RETURNING id
+  `) as { id: unknown }[];
+  return rows.length > 0;
 };
 
 export interface ListFilter {
@@ -117,7 +193,7 @@ export const listItems = async (
     ORDER BY id DESC
     LIMIT ${limit}
   `) as Row[];
-  return rows.map(toItem);
+  return rows.map((row) => toItem(row));
 };
 
 /** Every page that has feedback, with its open count, for the admin filter. */

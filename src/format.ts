@@ -50,7 +50,7 @@ const UNTRUSTED_NOTE =
 /** One item as a compact block an AI coding agent can act on. */
 export const toAgentInstructions = (item: FeedbackItem): string => {
   const lines = [
-    `Feedback #${item.id} on ${item.path} (${STATUS_LABELS[item.status].toLowerCase()})`,
+    `Feedback #${item.id} on ${item.path} (${STATUS_LABELS[item.status].toLowerCase()}${item.editedAt ? ", edited by the author" : ""})`,
     `Viewport: ${item.viewportWidth}px wide`,
     `Author: ${authorLabel(item.author)}`,
     "",
@@ -100,7 +100,7 @@ export const toGitHubIssue = (item: FeedbackItem): string => {
     "",
     `**Page:** \`${item.path}\` at ${item.viewportWidth}px wide`,
     `**Reported by:** ${authorLabel(item.author).replace(/[@<>[\]`*_\\]/g, "")}`,
-    `**Status:** ${STATUS_LABELS[item.status]}`,
+    `**Status:** ${STATUS_LABELS[item.status]}${item.editedAt ? " (edited by the author)" : ""}`,
     "",
     "## How to find the element",
     "",

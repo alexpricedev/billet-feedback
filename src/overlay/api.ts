@@ -7,7 +7,9 @@ import {
   type FeedbackItem,
   type NewFeedback,
   PATHS,
+  type Rect,
   type SessionInfo,
+  type Shape,
 } from "../shared";
 
 export class FeedbackApiError extends Error {
@@ -80,4 +82,46 @@ export const postItem = async (
   });
   if (!res.ok) throw await readError(res);
   return ((await res.json()) as { item: FeedbackItem }).item;
+};
+
+/** Change your own open item's comment and drawings. */
+export const editItem = async (
+  editToken: string,
+  change: {
+    id: number;
+    comment: string;
+    shapes: Shape[];
+    lastRect: Rect | null;
+  },
+): Promise<FeedbackItem> => {
+  const res = await fetch(PATHS.itemEdit, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+      [CSRF_HEADER]: editToken,
+    },
+    body: JSON.stringify({ action: "update", ...change }),
+  });
+  if (!res.ok) throw await readError(res);
+  return ((await res.json()) as { item: FeedbackItem }).item;
+};
+
+/** Delete your own open item. */
+export const deleteItem = async (
+  editToken: string,
+  id: number,
+): Promise<void> => {
+  const res = await fetch(PATHS.itemEdit, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+      [CSRF_HEADER]: editToken,
+    },
+    body: JSON.stringify({ action: "delete", id }),
+  });
+  if (!res.ok) throw await readError(res);
 };

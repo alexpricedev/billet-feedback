@@ -6,9 +6,31 @@
 export const PATHS = {
   session: "/feedback/api/session",
   items: "/feedback/api/items",
+  /** An author changing or deleting their own open item. */
+  itemEdit: "/feedback/api/items/edit",
   admin: "/admin/feedback",
   adminStatus: "/admin/feedback/status",
 } as const;
+
+/** Where the Feedback button sits. The panel opens on the same side. */
+export const POSITIONS = [
+  "bottom-right",
+  "bottom-left",
+  "top-right",
+  "top-left",
+  "bottom-center",
+] as const;
+export type FeedbackPosition = (typeof POSITIONS)[number];
+export const DEFAULT_POSITION: FeedbackPosition = "bottom-right";
+
+export const isPosition = (value: unknown): value is FeedbackPosition =>
+  typeof value === "string" && (POSITIONS as readonly string[]).includes(value);
+
+/**
+ * The <meta name> the fork's layout renders with the position, so the overlay
+ * knows where to put the button before it draws anything.
+ */
+export const POSITION_META = "billet-feedback-position";
 
 /** The header the overlay sends its CSRF token in. Billet's `checkCsrf` reads it first. */
 export const CSRF_HEADER = "X-CSRF-Token";
@@ -99,6 +121,10 @@ export interface FeedbackItem {
   status: FeedbackStatus;
   createdAt: string;
   updatedAt: string;
+  /** When the author last changed it, or null if never. */
+  editedAt: string | null;
+  /** True when the person asking wrote it and may still edit it. */
+  mine?: boolean;
 }
 
 /** How an author is shown everywhere: guests always carry "(not signed in)". */
@@ -110,6 +136,8 @@ export interface SessionInfo {
   /** Null for someone not signed in, who must give a name. */
   user: { name: string } | null;
   csrfToken: string;
+  /** For editing or deleting your own items. */
+  editToken: string;
   /** A proof-of-work challenge to solve before posting, or null. */
   captcha: CaptchaChallenge | null;
 }

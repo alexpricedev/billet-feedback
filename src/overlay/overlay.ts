@@ -5,14 +5,25 @@
 import {
   authorLabel,
   type CaptchaChallenge,
+  DEFAULT_POSITION,
   type FeedbackItem,
+  type FeedbackPosition,
+  isPosition,
   LIMITS,
   type NewFeedback,
+  POSITION_META,
   type Rect,
   type SessionInfo,
   type Shape,
 } from "../shared";
-import { FeedbackApiError, fetchItems, fetchSession, postItem } from "./api";
+import {
+  deleteItem,
+  editItem,
+  FeedbackApiError,
+  fetchItems,
+  fetchSession,
+  postItem,
+} from "./api";
 import { solveChallenge } from "./captcha";
 import { clear, documentRect, h, own, s } from "./dom";
 import {
@@ -24,6 +35,7 @@ import {
   type Point,
   toAbsolute,
   toRelative,
+  translateShape,
 } from "./geometry";
 import {
   buildSelector,
@@ -55,7 +67,17 @@ type Mode = "closed" | "browsing" | "picking" | "composing";
 export interface OverlayOptions {
   /** Defaults to location.pathname. */
   path?: string;
+  /** Defaults to the layout's <meta name="billet-feedback-position">. */
+  position?: FeedbackPosition;
 }
+
+/** The position the layout asked for, or the default. */
+const positionFromPage = (): FeedbackPosition => {
+  const value = document
+    .querySelector(`meta[name="${POSITION_META}"]`)
+    ?.getAttribute("content");
+  return isPosition(value) ? value : DEFAULT_POSITION;
+};
 
 export const mountOverlay = (options: OverlayOptions = {}) => {
   const path = (): string => options.path ?? window.location.pathname;
@@ -67,21 +89,50 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
   let draft: Draft | null = null;
   let tool: Tool | null = null;
   let drag: { start: Point; current: Point } | null = null;
+  // A drawing in the draft being dragged to a new place.
+  let moving: { index: number; start: Point; original: Shape } | null = null;
+  // The draft drawing last clicked: it shows a × and the Delete key removes it.
+  let selected: number | null = null;
   let status = "";
   let statusTone: "info" | "error" = "info";
   let busy = false;
+  // The panel tucked away, with everything else (mode, draft, pins) kept.
+  let minimised = false;
+  // The id of your own item being edited, when the draft is an edit.
+  let editingId: number | null = null;
+  // Delete asks twice: the id whose "Delete" has been pressed once.
+  let confirmDeleteId: number | null = null;
   let focusedId: number | null = null;
   // Form values survive re-renders of the panel.
   let comment = "";
   let guestName = "";
-  let labelText = "";
+  // Focus the comment box once, when composing starts, not on every render.
+  let focusComment = false;
+  // Where a text label is being typed, in document coordinates.
+  let pendingText: Point | null = null;
 
   // --- Fixed DOM -----------------------------------------------------------
-  const root = own(h("div", { class: "bf-root" }));
+  const root = own(
+    h("div", {
+      class: "bf-root",
+      "data-position": options.position ?? positionFromPage(),
+    }),
+  );
   const layer = own(
     s("svg", { class: "bf-layer", "aria-hidden": "true" }),
   ) as SVGSVGElement;
   const highlight = own(h("div", { class: "bf-highlight", hidden: true }));
+  // Typed into in place, where the reviewer clicked with the Text tool.
+  const textEditor = own(
+    h("input", {
+      class: "bf-text-editor",
+      type: "text",
+      maxlength: LIMITS.shapeText,
+      placeholder: "Type, then Enter",
+      "aria-label": "Text label",
+      hidden: true,
+    }),
+  );
   const toggle = own(
     h(
       "button",
@@ -96,7 +147,8 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
       hidden: true,
     }),
   );
-  root.append(layer, highlight, toggle, panel);
+  // The highlight goes in first so its outline sits under the pins, not across them.
+  root.append(highlight, layer, textEditor, toggle, panel);
   document.body.append(root);
 
   // --- Helpers -------------------------------------------------------------
@@ -181,10 +233,31 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
     }
   };
 
+  /** Lucide's "plus", centred on `at`: the draft pin's icon. */
+  const plusIcon = (at: Point): SVGElement => {
+    const size = 16;
+    const icon = s("svg", {
+      class: "bf-pin-icon",
+      x: at.x - size / 2,
+      y: at.y - size / 2,
+      width: size,
+      height: size,
+      viewBox: "0 0 24 24",
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": 2.5,
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+    });
+    icon.append(s("path", { d: "M5 12h14" }), s("path", { d: "M12 5v14" }));
+    return icon;
+  };
+
+  /** A numbered pin, or the draft's plus pin when `label` is null. */
   const drawPin = (
     group: SVGElement,
     at: Point,
-    label: string,
+    label: string | null,
     lost: boolean,
     id: number | null,
   ) => {
@@ -194,7 +267,13 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
     });
     pin.append(
       s("circle", { cx: at.x, cy: at.y, r: 11 }),
-      s("text", { x: at.x, y: at.y, "dominant-baseline": "central" }, label),
+      label === null
+        ? plusIcon(at)
+        : s(
+            "text",
+            { x: at.x, y: at.y, "dominant-baseline": "central" },
+            label,
+          ),
     );
     if (id !== null) {
       pin.addEventListener("click", () => {
@@ -208,6 +287,51 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
     group.append(pin);
   };
 
+  /** Where a drawing's × goes: just off its top-right corner. */
+  const cornerOf = (shape: Shape, drawn: SVGElement): Point => {
+    if (shape.kind === "arrow") {
+      return {
+        x: Math.max(shape.x1, shape.x2) + 10,
+        y: Math.min(shape.y1, shape.y2) - 10,
+      };
+    }
+    if (shape.kind === "box") {
+      return { x: shape.x + shape.width + 4, y: shape.y - 4 };
+    }
+    // Text: measure it where the browser can, else estimate.
+    let width = shape.text.length * 8;
+    try {
+      const label = drawn.querySelector("text") as SVGGraphicsElement | null;
+      const measured = label?.getBBox?.().width;
+      if (measured) width = measured;
+    } catch {
+      // Not laid out yet (or no layout at all, as in tests).
+    }
+    return { x: shape.x + width + 8, y: shape.y - 16 };
+  };
+
+  /** A small × on the selected drawing. Pressing it deletes the drawing. */
+  const deleteHandle = (
+    shape: Shape,
+    drawn: SVGElement,
+    index: number,
+  ): SVGElement => {
+    const at = cornerOf(shape, drawn);
+    const handle = s("g", {
+      class: "bf-delete-handle",
+      "data-delete": index,
+      role: "button",
+      "aria-label": "Delete this drawing",
+    });
+    handle.append(
+      s("circle", { cx: at.x, cy: at.y, r: 9 }),
+      s("path", {
+        d: `M${at.x - 3.5} ${at.y - 3.5}L${at.x + 3.5} ${at.y + 3.5}M${at.x + 3.5} ${at.y - 3.5}L${at.x - 3.5} ${at.y + 3.5}`,
+      }),
+    );
+    return handle;
+  };
+
   // --- The SVG layer -------------------------------------------------------
 
   const renderLayer = () => {
@@ -216,13 +340,18 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
     sizeLayer();
 
     for (const p of placed) {
+      if (p.item.id === editingId) continue;
       const g = s("g", {
         class: p.item.id === focusedId ? "bf-item bf-item-focused" : "bf-item",
       });
       if (p.element?.isConnected) {
         const box = documentRect(p.element);
-        for (const shape of p.item.shapes) {
-          drawShape(toAbsolute(shape, box), g);
+        // Only the selected item's drawings: with several items on a page,
+        // everyone's arrows and boxes at once are noise. Pins always show.
+        if (p.item.id === focusedId) {
+          for (const shape of p.item.shapes) {
+            drawShape(toAbsolute(shape, box), g);
+          }
         }
         drawPin(
           g,
@@ -247,7 +376,37 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
     if (draft?.element.isConnected) {
       const box = documentRect(draft.element);
       const g = s("g", { class: "bf-item bf-draft" });
-      for (const shape of draft.shapes) drawShape(toAbsolute(shape, box), g);
+      // Each drawing in the draft can be dragged to move it.
+      draft.shapes.forEach((shape, index) => {
+        const handle = s("g", {
+          class: [
+            "bf-movable",
+            moving?.index === index ? "bf-moving" : "",
+            selected === index ? "bf-selected" : "",
+          ]
+            .filter(Boolean)
+            .join(" "),
+          "data-index": index,
+        });
+        const placed = toAbsolute(shape, box);
+        if (placed.kind === "arrow") {
+          // The arrow's line is thin; a wide invisible stroke makes it easy to grab.
+          handle.append(
+            s("line", {
+              class: "bf-hit",
+              x1: placed.x1,
+              y1: placed.y1,
+              x2: placed.x2,
+              y2: placed.y2,
+            }),
+          );
+        }
+        drawShape(placed, handle);
+        g.append(handle);
+        if (selected === index && !moving) {
+          g.append(deleteHandle(placed, handle, index));
+        }
+      });
       if (drag && tool && tool !== "text") {
         const preview =
           tool === "box"
@@ -264,7 +423,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
       drawPin(
         g,
         anchorPoint(draft.anchorX, draft.anchorY, box),
-        "+",
+        null,
         false,
         null,
       );
@@ -296,8 +455,40 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
       "div",
       { class: "bf-panel-head" },
       h("h2", {}, title),
-      button("Close", close, "bf-close", { "aria-label": "Close feedback" }),
+      h(
+        "div",
+        { class: "bf-panel-head-actions" },
+        button("Close", close, "bf-close", { "aria-label": "Close feedback" }),
+        minimiseButton(),
+      ),
     );
+
+  /** Lucide's "minimize-2", as an icon-only button. */
+  function minimiseButton() {
+    const b = h("button", {
+      type: "button",
+      class: "bf-btn bf-icon-btn",
+      "aria-label": "Minimise feedback panel",
+      title: "Minimise",
+    });
+    const icon = s("svg", {
+      width: 16,
+      height: 16,
+      viewBox: "0 0 24 24",
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": 2,
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+      "aria-hidden": "true",
+    });
+    for (const d of ["m14 10 7-7", "M20 10h-6V4", "m3 21 7-7", "M4 14h6v6"]) {
+      icon.append(s("path", { d }));
+    }
+    b.append(icon);
+    b.addEventListener("click", minimise);
+    return b;
+  }
 
   function button(
     label: string,
@@ -313,6 +504,33 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
     b.addEventListener("click", onClick);
     return b;
   }
+
+  /** Edit and Delete, on items you wrote that are still open. */
+  const ownActions = (p: Placed) => {
+    const lost = !p.element?.isConnected;
+    const confirming = confirmDeleteId === p.item.id;
+    const edit = button("Edit", () => startEdit(p), "bf-small", {
+      disabled: lost || busy,
+      title: lost ? "The element is no longer on the page" : "",
+    });
+    const del = button(
+      confirming ? "Confirm delete" : "Delete",
+      () => {
+        if (confirming) void removeItem(p.item.id);
+        else {
+          confirmDeleteId = p.item.id;
+          renderPanel();
+        }
+      },
+      confirming ? "bf-small bf-danger" : "bf-small",
+      { disabled: busy },
+    );
+    // These sit inside the clickable row: don't also select and scroll.
+    for (const b of [edit, del]) {
+      b.addEventListener("click", (event) => event.stopPropagation());
+    }
+    return h("div", { class: "bf-own-actions" }, edit, del);
+  };
 
   const browsingView = () => {
     const who = session
@@ -343,8 +561,10 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
             "p",
             { class: "bf-entry-meta" },
             authorLabel(p.item.author),
+            p.item.editedAt ? " · edited" : "",
             lost ? " · Element no longer found" : "",
           ),
+          p.item.mine ? ownActions(p) : null,
         ),
       );
       li.addEventListener("click", () => {
@@ -388,6 +608,8 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
     button(
       label,
       () => {
+        commitText();
+        selected = null;
         tool = tool === t ? null : t;
         render();
       },
@@ -399,7 +621,8 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
 
   const composingView = () => {
     const commentBox = h("textarea", {
-      class: "bf-input",
+      id: "bf-comment",
+      class: "bf-input bf-comment-input",
       rows: 5,
       maxlength: LIMITS.comment,
       placeholder: "What should change here?",
@@ -410,28 +633,18 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
       comment = commentBox.value;
     });
 
-    const labelInput = h("input", {
-      class: "bf-input",
-      type: "text",
-      maxlength: LIMITS.shapeText,
-      placeholder: "Text for the text box",
-      "aria-label": "Text box text",
-    });
-    labelInput.value = labelText;
-    labelInput.addEventListener("input", () => {
-      labelText = labelInput.value;
-    });
-
-    const nameInput = session?.user
-      ? null
-      : h("input", {
-          class: "bf-input",
-          type: "text",
-          maxlength: LIMITS.guestName,
-          placeholder: "Your name",
-          "aria-label": "Your name",
-          autocomplete: "name",
-        });
+    const nameInput =
+      session?.user || editingId !== null
+        ? null
+        : h("input", {
+            id: "bf-name",
+            class: "bf-input bf-input-sm",
+            type: "text",
+            maxlength: LIMITS.guestName,
+            placeholder: "Your name",
+            "aria-label": "Your name",
+            autocomplete: "name",
+          });
     if (nameInput) {
       nameInput.value = guestName;
       nameInput.addEventListener("input", () => {
@@ -441,47 +654,63 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
 
     const toolHint =
       tool === "text"
-        ? "Type the text, then click the page to place it."
+        ? "Click the page where the label should go, then type."
         : tool
           ? "Drag on the page to draw."
           : "Pick a tool to draw on the page (optional).";
+    const moveHint = draft?.shapes.length
+      ? " Drag a drawing to move it; click it, then × or Delete, to remove it."
+      : "";
 
-    setTimeout(() => commentBox.focus(), 0);
+    if (focusComment) {
+      focusComment = false;
+      setTimeout(() => commentBox.focus(), 0);
+    }
 
     return [
-      header("Add feedback"),
-      h("p", { class: "bf-hint" }, `On: ${draft?.selector ?? ""}`),
+      header(editingId !== null ? "Edit feedback" : "Add feedback"),
       h(
         "div",
         { class: "bf-tools", role: "group", "aria-label": "Drawing tools" },
         toolButton("arrow", "Arrow"),
         toolButton("box", "Box"),
         toolButton("text", "Text"),
-        button("Undo", undoShape, "bf-tool", {
-          disabled: !draft?.shapes.length,
-        }),
       ),
-      tool === "text" ? labelInput : null,
-      h("p", { class: "bf-hint" }, toolHint),
-      commentBox,
-      nameInput
-        ? h(
-            "div",
-            {},
-            nameInput,
-            h(
-              "p",
-              { class: "bf-hint" },
-              "Shown as “(not signed in)”. Sign in to comment as yourself.",
-            ),
-          )
-        : null,
+      h("p", { class: "bf-hint" }, toolHint + moveHint),
+      // The message and who it's from, together in one tinted block.
+      h(
+        "div",
+        { class: "bf-message" },
+        h(
+          "div",
+          { class: "bf-field" },
+          h("label", { class: "bf-label", for: "bf-comment" }, "Comment"),
+          commentBox,
+        ),
+        nameInput
+          ? h(
+              "div",
+              { class: "bf-field bf-name-field" },
+              h("label", { class: "bf-label", for: "bf-name" }, "Your name"),
+              nameInput,
+              h(
+                "p",
+                { class: "bf-hint" },
+                "Shown as “(not signed in)”. Sign in to comment as yourself.",
+              ),
+            )
+          : null,
+      ),
       statusLine(),
       h(
         "div",
         { class: "bf-actions" },
         button(
-          busy ? "Sending…" : "Send feedback",
+          busy
+            ? "Saving…"
+            : editingId !== null
+              ? "Save changes"
+              : "Send feedback",
           () => void submit(),
           "bf-primary",
           {
@@ -494,11 +723,18 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
   };
 
   const renderPanel = () => {
-    panel.hidden = mode === "closed";
-    toggle.setAttribute("aria-expanded", mode === "closed" ? "false" : "true");
-    toggle.textContent = placed.length
-      ? `Feedback (${placed.length})`
-      : "Feedback";
+    const shown = mode !== "closed" && !minimised;
+    panel.hidden = !shown;
+    root.dataset.state =
+      mode === "closed" ? "closed" : minimised ? "minimised" : "open";
+    toggle.setAttribute("aria-expanded", shown ? "true" : "false");
+    toggle.textContent = minimised
+      ? mode === "composing"
+        ? "Show feedback (draft)"
+        : "Show feedback"
+      : placed.length
+        ? `Feedback (${placed.length})`
+        : "Feedback";
     if (mode === "closed") {
       clear(panel);
       return;
@@ -574,6 +810,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
     stopPicking();
     mode = "composing";
     tool = null;
+    focusComment = true;
     setStatus("");
     render();
   };
@@ -612,31 +849,111 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
   const origin = (): Point | null =>
     draft?.element.isConnected ? documentRect(draft.element) : null;
 
+  // Document coordinates. Same as pageX/pageY in a browser, and also right in
+  // a test DOM that doesn't fill those in.
   const pagePoint = (event: PointerEvent): Point => ({
-    x: event.pageX,
-    y: event.pageY,
+    x: event.clientX + window.scrollX,
+    y: event.clientY + window.scrollY,
   });
 
+  // --- Text labels: click first, then type in place ------------------------
+
+  const hideTextEditor = () => {
+    pendingText = null;
+    textEditor.value = "";
+    textEditor.hidden = true;
+  };
+
+  /** Keep what was typed as a text shape; an empty box just goes away. */
+  function commitText() {
+    if (!pendingText) return;
+    const text = textEditor.value.replace(/\s+/g, " ").trim();
+    const o = origin();
+    if (text && o && draft && draft.shapes.length < LIMITS.shapes) {
+      draft.shapes.push(
+        toRelative(
+          { kind: "text", x: pendingText.x, y: pendingText.y, text },
+          o,
+        ),
+      );
+    }
+    hideTextEditor();
+    renderLayer();
+    renderPanel();
+  }
+
+  const openTextEditor = (at: Point) => {
+    pendingText = at;
+    const r = root.getBoundingClientRect();
+    const offset = { x: r.left + window.scrollX, y: r.top + window.scrollY };
+    textEditor.value = "";
+    textEditor.hidden = false;
+    // The label's baseline sits at the click, so the box opens just above it.
+    textEditor.style.left = `${at.x - offset.x - 6}px`;
+    textEditor.style.top = `${at.y - offset.y - 24}px`;
+    // Straight away, not on a timer: a fast typist's first keys would miss it.
+    textEditor.focus();
+  };
+
+  // A press on the layer would otherwise move focus to the page, taking it
+  // straight back off a text label that has just opened.
+  layer.addEventListener("mousedown", (event) => {
+    if (mode === "composing" && (tool || movableIndex(event) !== null)) {
+      event.preventDefault();
+    }
+  });
+
+  textEditor.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      commitText();
+    } else if (event.key === "Escape") {
+      // Only this label is dropped, not the whole draft.
+      event.preventDefault();
+      event.stopPropagation();
+      hideTextEditor();
+    }
+  });
+  textEditor.addEventListener("blur", () => commitText());
+
+  /** The index of the draft drawing under an event, if any. */
+  const movableIndex = (event: Event): number | null => {
+    const target = event.target instanceof Element ? event.target : null;
+    const handle = target?.closest(".bf-movable");
+    const index = Number(handle?.getAttribute("data-index"));
+    return handle && Number.isInteger(index) ? index : null;
+  };
+
   layer.addEventListener("pointerdown", (event) => {
-    if (mode !== "composing" || !tool || !draft) return;
-    event.preventDefault();
+    if (mode !== "composing" || !draft) return;
     const at = pagePoint(event);
+    // The × on a selected drawing.
+    const target = event.target instanceof Element ? event.target : null;
+    const del = target?.closest("[data-delete]");
+    if (del) {
+      event.preventDefault();
+      deleteShape(Number(del.getAttribute("data-delete")));
+      return;
+    }
+    // Pressing on an existing drawing moves it, whichever tool is on.
+    const index = movableIndex(event);
+    const shape = index === null ? undefined : draft.shapes[index];
+    if (index !== null && shape) {
+      event.preventDefault();
+      commitText();
+      selected = index;
+      moving = { index, start: at, original: shape };
+      layer.setPointerCapture?.(event.pointerId);
+      renderLayer();
+      return;
+    }
+    if (!tool) return;
+    event.preventDefault();
+    selected = null;
     if (tool === "text") {
-      const text = labelText.replace(/\s+/g, " ").trim();
-      const o = origin();
-      if (!text) {
-        setStatus("Type the text first, then click the page.", "error");
-        render();
-        return;
-      }
-      if (o) {
-        draft.shapes.push(
-          toRelative({ kind: "text", x: at.x, y: at.y, text }, o),
-        );
-        labelText = "";
-        setStatus("");
-      }
-      render();
+      // A click somewhere else while a label is open keeps that one first.
+      commitText();
+      openTextEditor(at);
       return;
     }
     drag = { start: at, current: at };
@@ -644,12 +961,27 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
   });
 
   layer.addEventListener("pointermove", (event) => {
+    if (moving && draft) {
+      const at = pagePoint(event);
+      draft.shapes[moving.index] = translateShape(
+        moving.original,
+        at.x - moving.start.x,
+        at.y - moving.start.y,
+      );
+      renderLayer();
+      return;
+    }
     if (!drag) return;
     drag.current = pagePoint(event);
     renderLayer();
   });
 
   const endDrag = () => {
+    if (moving) {
+      moving = null;
+      renderLayer();
+      return;
+    }
     if (!drag || !draft || !tool) {
       drag = null;
       return;
@@ -673,12 +1005,17 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
   };
   layer.addEventListener("pointerup", endDrag);
   layer.addEventListener("pointercancel", () => {
+    if (moving && draft) draft.shapes[moving.index] = moving.original;
+    moving = null;
     drag = null;
     renderLayer();
   });
 
-  function undoShape() {
-    draft?.shapes.pop();
+  /** Remove one drawing from the draft. */
+  function deleteShape(index: number) {
+    if (!draft || index < 0 || index >= draft.shapes.length) return;
+    draft.shapes.splice(index, 1);
+    selected = null;
     render();
   }
 
@@ -699,11 +1036,16 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
   };
 
   async function submit() {
+    commitText();
     if (!draft || !session || busy) return;
     const text = comment.trim();
     if (!text) {
       setStatus("Write a comment first.", "error");
       render();
+      return;
+    }
+    if (editingId !== null) {
+      await saveEdit(editingId, text);
       return;
     }
     if (!session.user && !guestName.trim()) {
@@ -782,7 +1124,95 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
 
   // --- Open, close, cancel -------------------------------------------------
 
+  /** Open one of your own items in the composer, drawings and all. */
+  function startEdit(p: Placed) {
+    if (!p.element?.isConnected) return;
+    selected = null;
+    hideTextEditor();
+    stopPicking();
+    editingId = p.item.id;
+    confirmDeleteId = null;
+    focusedId = p.item.id;
+    draft = {
+      element: p.element,
+      selector: p.item.selector,
+      textSnippet: p.item.textSnippet,
+      anchorX: p.item.anchorX,
+      anchorY: p.item.anchorY,
+      shapes: p.item.shapes.map((shape) => ({ ...shape })),
+    };
+    comment = p.item.comment;
+    tool = null;
+    mode = "composing";
+    minimised = false;
+    focusComment = true;
+    setStatus("");
+    render();
+  }
+
+  async function saveEdit(id: number, text: string) {
+    if (!draft || !session) return;
+    busy = true;
+    render();
+    try {
+      const saved = await editItem(session.editToken, {
+        id,
+        comment: text,
+        shapes: draft.shapes,
+        lastRect: draft.element.isConnected
+          ? documentRect(draft.element)
+          : null,
+      });
+      placed = placed.map((p) =>
+        p.item.id === id ? { ...p, item: saved } : p,
+      );
+      editingId = null;
+      draft = null;
+      tool = null;
+      comment = "";
+      focusedId = id;
+      mode = "browsing";
+      setStatus("Your changes were saved.");
+    } catch (err) {
+      setStatus(
+        err instanceof Error ? err.message : "Couldn't save those changes.",
+        "error",
+      );
+    } finally {
+      busy = false;
+      render();
+    }
+  }
+
+  async function removeItem(id: number) {
+    if (!session || busy) return;
+    busy = true;
+    render();
+    try {
+      await deleteItem(session.editToken, id);
+      // Renumber what's left, so the pins stay 1, 2, 3…
+      placed = placed
+        .filter((p) => p.item.id !== id)
+        .map((p, i) => ({ ...p, number: i + 1 }));
+      if (focusedId === id) focusedId = null;
+      setStatus("Deleted.");
+    } catch (err) {
+      setStatus(
+        err instanceof Error ? err.message : "Couldn't delete that.",
+        "error",
+      );
+    } finally {
+      confirmDeleteId = null;
+      busy = false;
+      render();
+    }
+  }
+
   function cancelDraft() {
+    selected = null;
+    editingId = null;
+    confirmDeleteId = null;
+    hideTextEditor();
     stopPicking();
     draft = null;
     tool = null;
@@ -792,7 +1222,18 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
     render();
   }
 
+  /** Tuck the panel away. The draft, the tool and the pins all stay. */
+  function minimise() {
+    minimised = true;
+    render();
+    toggle.focus();
+  }
+
   function close() {
+    minimised = false;
+    editingId = null;
+    confirmDeleteId = null;
+    hideTextEditor();
     stopPicking();
     draft = null;
     tool = null;
@@ -802,6 +1243,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
   }
 
   const open = () => {
+    minimised = false;
     mode = "browsing";
     setStatus("Loading…");
     render();
@@ -809,12 +1251,36 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
   };
 
   toggle.addEventListener("click", () => {
-    if (mode === "closed") open();
+    if (minimised) {
+      minimised = false;
+      render();
+    } else if (mode === "closed") open();
     else close();
   });
 
   document.addEventListener("keydown", (event) => {
+    // Delete or Backspace removes the selected drawing, unless you're typing.
+    if (
+      (event.key === "Delete" || event.key === "Backspace") &&
+      mode === "composing" &&
+      selected !== null
+    ) {
+      const typing =
+        event.target instanceof Element &&
+        event.target.closest("input, textarea, [contenteditable]");
+      if (!typing) {
+        event.preventDefault();
+        deleteShape(selected);
+        return;
+      }
+    }
     if (event.key !== "Escape" || mode === "closed") return;
+    // Escape first lets go of a selected drawing, then cancels.
+    if (mode === "composing" && selected !== null) {
+      selected = null;
+      renderLayer();
+      return;
+    }
     if (mode === "picking" || mode === "composing") cancelDraft();
     else close();
   });

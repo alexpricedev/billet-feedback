@@ -21,6 +21,7 @@ const USERS: Record<string, FeedbackSession> = {
     user: { id: "u-bea", label: "bea@example.test", isAdmin: false },
   },
   guest: { sessionId: "guest", user: null },
+  guest2: { sessionId: "guest2", user: null },
 };
 
 const token = (sessionId: string, method: string, path: string) =>
@@ -159,6 +160,7 @@ describe("handlers", () => {
       expect(await res.json()).toEqual({
         user: { name: "alex@example.test" },
         csrfToken: token("alex", "POST", PATHS.items),
+        editToken: token("alex", "POST", PATHS.itemEdit),
         captcha: null,
       });
     });
@@ -388,6 +390,155 @@ describe("handlers", () => {
         get(`${PATHS.items}?path=nope`),
       );
       expect(res.status).toBe(400);
+    });
+  });
+
+  describe("authors editing their own items", () => {
+    const editPost = (session: string, body: unknown, csrf = true) =>
+      new Request(`${BASE}${PATHS.itemEdit}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: BASE,
+          "x-session": session,
+          ...(csrf
+            ? { "x-csrf-token": token(session, "POST", PATHS.itemEdit) }
+            : {}),
+        },
+        body: JSON.stringify(body),
+      });
+    const update = (id: number, comment = "Changed my mind") => ({
+      action: "update",
+      id,
+      comment,
+      shapes: [{ kind: "box", x: 0, y: 0, width: 10, height: 10 }],
+    });
+
+    test("the page list marks which items are yours", async () => {
+      const { feedback } = setup();
+      await feedback.handlers.items(post("alex", newFeedback()));
+      await feedback.handlers.items(
+        post("guest", newFeedback({ guestName: "Sam" })),
+      );
+      const mine = async (session?: string) =>
+        (
+          await (
+            await feedback.handlers.items(
+              get(`${PATHS.items}?path=/pricing`, session),
+            )
+          ).json()
+        ).items.map((i: { mine: boolean }) => i.mine);
+      expect(await mine("alex")).toEqual([true, false]);
+      expect(await mine("guest")).toEqual([false, true]);
+      expect(await mine("guest2")).toEqual([false, false]);
+      expect(await mine()).toEqual([false, false]);
+    });
+
+    test("a signed-in author edits their item, and it is marked edited", async () => {
+      const { feedback } = setup();
+      await feedback.handlers.items(post("alex", newFeedback()));
+      const res = await feedback.handlers.itemEdit(editPost("alex", update(1)));
+      expect(res.status).toBe(200);
+      const { item } = await res.json();
+      expect(item.comment).toBe("Changed my mind");
+      expect(item.shapes).toEqual([
+        { kind: "box", x: 0, y: 0, width: 10, height: 10 },
+      ]);
+      expect(item.editedAt).not.toBeNull();
+      const [row] = await rows();
+      expect(row.comment).toBe("Changed my mind");
+      expect(row.edited_at).not.toBeNull();
+    });
+
+    test("a guest edits from the same session, and nobody else can", async () => {
+      const { feedback } = setup();
+      await feedback.handlers.items(
+        post("guest", newFeedback({ guestName: "Sam" })),
+      );
+      const [stored] = await rows();
+      // Only a hash of the session is stored.
+      expect(stored.session_hash).toHaveLength(64);
+      expect(stored.session_hash).not.toBe("guest");
+
+      for (const other of ["guest2", "bea", "alex"]) {
+        const res = await feedback.handlers.itemEdit(
+          editPost(other, update(1, "hijack")),
+        );
+        expect(res.status).toBe(404);
+      }
+      expect((await rows())[0].comment).toBe(newFeedback().comment);
+
+      const ok = await feedback.handlers.itemEdit(editPost("guest", update(1)));
+      expect(ok.status).toBe(200);
+    });
+
+    test("delete removes only your own open item", async () => {
+      const { feedback } = setup();
+      await feedback.handlers.items(post("alex", newFeedback()));
+      await feedback.handlers.items(post("bea", newFeedback()));
+      expect(
+        (
+          await feedback.handlers.itemEdit(
+            editPost("alex", { action: "delete", id: 2 }),
+          )
+        ).status,
+      ).toBe(404);
+      const res = await feedback.handlers.itemEdit(
+        editPost("alex", { action: "delete", id: 1 }),
+      );
+      expect(await res.json()).toEqual({ deleted: 1 });
+      expect((await rows()).map((r: { id: string }) => Number(r.id))).toEqual([
+        2,
+      ]);
+    });
+
+    test("a closed item can't be edited or deleted, even by its author", async () => {
+      const { feedback } = setup();
+      await feedback.handlers.items(post("alex", newFeedback()));
+      await setStatus(guarded, 1, "resolved");
+      expect(
+        (await feedback.handlers.itemEdit(editPost("alex", update(1)))).status,
+      ).toBe(404);
+      expect(
+        (
+          await feedback.handlers.itemEdit(
+            editPost("alex", { action: "delete", id: 1 }),
+          )
+        ).status,
+      ).toBe(404);
+      const list = await (
+        await feedback.handlers.items(
+          get(`${PATHS.items}?path=/pricing`, "alex"),
+        )
+      ).json();
+      expect(list.items).toEqual([]);
+    });
+
+    test("needs the edit token and a valid change", async () => {
+      const { feedback } = setup();
+      await feedback.handlers.items(post("alex", newFeedback()));
+      expect(
+        (await feedback.handlers.itemEdit(editPost("alex", update(1), false)))
+          .status,
+      ).toBe(403);
+      expect(
+        (await feedback.handlers.itemEdit(editPost("alex", update(1, "  "))))
+          .status,
+      ).toBe(400);
+      expect(
+        (
+          await feedback.handlers.itemEdit(
+            editPost("alex", { action: "rename", id: 1 }),
+          )
+        ).status,
+      ).toBe(400);
+      expect(
+        (
+          await feedback.handlers.itemEdit(
+            editPost("alex", { action: "delete", id: "x" }),
+          )
+        ).status,
+      ).toBe(400);
     });
   });
 

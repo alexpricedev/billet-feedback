@@ -16,13 +16,17 @@ import {
   type SessionInfo,
 } from "./shared";
 import {
+  deleteOwnItem,
+  hashSession,
   insertItem,
   listItems,
+  type Owner,
   openItemsForPath,
   pathsWithFeedback,
   setStatus,
+  updateOwnItem,
 } from "./store";
-import { readPath, validateNewFeedback } from "./validate";
+import { readPath, validateEdit, validateNewFeedback } from "./validate";
 
 /** Who is making a request, as the fork reports it. */
 export interface FeedbackUser {
@@ -166,6 +170,11 @@ export const createFeedback = <R extends Request = Request>(
     const body: SessionInfo = {
       user: current.user ? { name: current.user.label } : null,
       csrfToken: await config.csrfToken(current.sessionId, "POST", PATHS.items),
+      editToken: await config.csrfToken(
+        current.sessionId,
+        "POST",
+        PATHS.itemEdit,
+      ),
       captcha:
         !current.user && captchaOn() && config.captcha
           ? config.captcha.issue()
@@ -176,12 +185,24 @@ export const createFeedback = <R extends Request = Request>(
 
   // --- GET and POST /feedback/api/items -------------------------------------
 
+  /** Who is asking, for marking and changing their own items. */
+  const ownerOf = (current: FeedbackSession | null): Owner | null =>
+    current
+      ? {
+          userId: current.user?.id ?? null,
+          // Kept for signed-in users too: a guest who later signs in can
+          // still edit what they wrote before.
+          sessionHash: hashSession(current.sessionId),
+        }
+      : null;
+
   const listForPage = async (req: R): Promise<Response> => {
     const path = readPath(new URL(req.url).searchParams.get("path"));
     if (path === null) {
       return jsonError(400, "invalid_path", "Pass ?path= with the page path.");
     }
-    return json({ items: await openItemsForPath(db, path) });
+    const owner = ownerOf(await config.readSession(req));
+    return json({ items: await openItemsForPath(db, path, owner) });
   };
 
   const create = async (req: R): Promise<Response> => {
@@ -255,7 +276,10 @@ export const createFeedback = <R extends Request = Request>(
         { captcha: config.captcha?.issue() ?? null },
       );
     }
-    const saved = await insertItem(db, item, { guestName: item.guestName });
+    const saved = await insertItem(db, item, {
+      guestName: item.guestName,
+      sessionHash: hashSession(current.sessionId),
+    });
     return json({ item: saved }, 201);
   };
 
@@ -268,6 +292,90 @@ export const createFeedback = <R extends Request = Request>(
       return methodNotAllowed("GET, HEAD, POST");
     } catch (err) {
       reportError("items request failed", err);
+      return jsonError(
+        500,
+        "server_error",
+        "Something went wrong saving that.",
+      );
+    }
+  };
+
+  // --- POST /feedback/api/items/edit ---------------------------------------
+
+  /**
+   * An author changing or deleting their own item, while it is still open.
+   * Signed-in authors are matched by user id; guests by their session.
+   * Someone else's item, a closed one and a missing one all get the same 404.
+   */
+  const itemEdit = async (req: R): Promise<Response> => {
+    if (!isEnabled()) return notFound(req);
+    if (req.method !== "POST") return methodNotAllowed("POST");
+    try {
+      const limited = config.rateLimit?.(req);
+      if (limited) return limited;
+      const csrf = await config.checkCsrf(req, {
+        method: "POST",
+        path: PATHS.itemEdit,
+      });
+      if (!csrf.ok) return csrf.response;
+
+      const mediaType = (req.headers.get("content-type") ?? "")
+        .split(";")[0]
+        ?.trim()
+        .toLowerCase();
+      if (mediaType !== "application/json") {
+        return jsonError(
+          415,
+          "unsupported_media_type",
+          "Send application/json.",
+        );
+      }
+      const text = await readCappedText(req, LIMITS.body);
+      if (text === null) {
+        return jsonError(
+          413,
+          "too_large",
+          "That feedback is too large to save.",
+        );
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        return jsonError(400, "invalid_json", "The body isn't valid JSON.");
+      }
+      const result = validateEdit(parsed);
+      if (!result.ok) {
+        return jsonError(
+          400,
+          "invalid_feedback",
+          "Check the highlighted fields.",
+          {
+            fields: result.errors,
+          },
+        );
+      }
+
+      const owner = ownerOf(await config.readSession(req));
+      if (!owner) {
+        return jsonError(401, "no_session", "Reload the page and try again.");
+      }
+      const notYours = () =>
+        jsonError(
+          404,
+          "not_found",
+          "That feedback can't be changed: it isn't yours, or it has been closed.",
+        );
+
+      if (result.value.action === "delete") {
+        return (await deleteOwnItem(db, owner, result.value.id))
+          ? json({ deleted: result.value.id })
+          : notYours();
+      }
+      const saved = await updateOwnItem(db, owner, result.value);
+      return saved ? json({ item: saved }) : notYours();
+    } catch (err) {
+      reportError("edit request failed", err);
       return jsonError(
         500,
         "server_error",
@@ -404,13 +512,14 @@ export const createFeedback = <R extends Request = Request>(
     routes: {
       [PATHS.session]: session,
       [PATHS.items]: items,
+      [PATHS.itemEdit]: itemEdit,
     },
     /** Mount with the fork's admin routes. */
     adminRoutes: {
       [PATHS.admin]: adminList,
       [PATHS.adminStatus]: adminStatus,
     },
-    handlers: { session, items, adminList, adminStatus },
+    handlers: { session, items, itemEdit, adminList, adminStatus },
     csrfHeader: CSRF_HEADER,
   };
 };
