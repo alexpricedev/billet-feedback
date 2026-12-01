@@ -2,6 +2,8 @@
 
 Page annotation for Billet apps running in **staging**. Reviewers click an element on the live page, pin a comment to it, and draw arrows, boxes and text labels around it. The feedback goes into your app's own Postgres. Platform admins work through it at `/admin/feedback` and copy each item out as instructions for an AI coding agent or as a GitHub issue body.
 
+![The feedback panel open on a Billet page: a heading boxed with an arrow and a "drop a size on tablets" label, numbered pins on the page, and three reviewers' comments in the panel](docs/hero.png)
+
 Nothing leaves the app. There's no third-party script, no second service and no token.
 
 > **Staging only.** `FEEDBACK_ENABLED=true` opens a write surface to anyone who can reach the site, signed in or not. Set it on staging hosts and nowhere else. Putting staging behind basic auth is recommended.
