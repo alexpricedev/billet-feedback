@@ -45,10 +45,37 @@
 .bf-shape-text {
   fill: var(--bf-mark);
   font: 600 15px var(--font-sans, system-ui, sans-serif);
-  paint-order: stroke;
-  stroke: var(--surface, #fff);
-  stroke-width: 4px;
-  stroke-linejoin: round;
+}
+
+/* Every text label sits in a small box of its own. */
+.bf-label-box {
+  fill: var(--surface, #fff);
+  stroke: var(--bf-mark);
+  stroke-width: 1.5;
+}
+
+/* Grab points on a selected arrow's ends and box's corners. */
+.bf-layer .bf-resize {
+  pointer-events: auto;
+  fill: #fff;
+  stroke: var(--bf-mark);
+  stroke-width: 2;
+  filter: drop-shadow(0 1px 1px rgb(0 0 0 / 0.35));
+}
+
+.bf-layer .bf-resize-start,
+.bf-layer .bf-resize-end {
+  cursor: move;
+}
+
+.bf-layer .bf-resize-nw,
+.bf-layer .bf-resize-se {
+  cursor: nwse-resize;
+}
+
+.bf-layer .bf-resize-ne,
+.bf-layer .bf-resize-sw {
+  cursor: nesw-resize;
 }
 
 /* Drawings in the draft can be dragged, even when no tool is on. */
@@ -63,11 +90,32 @@
   pointer-events: stroke;
 }
 
-.bf-selected .bf-shape,
-.bf-selected .bf-shape-text {
-  filter: drop-shadow(
-    0 0 3px color-mix(in srgb, var(--bf-mark) 60%, transparent)
-  );
+/* The selected drawing: a white border under it, with a hairline dark edge
+   so it shows on light pages as well as dark ones. */
+.bf-halo {
+  filter: drop-shadow(0 0 1px rgb(0 0 0 / 0.55));
+}
+
+.bf-halo .bf-shape {
+  stroke: #fff;
+  stroke-width: 6;
+}
+
+.bf-halo .bf-shape-fill {
+  fill: #fff;
+  stroke: #fff;
+  stroke-width: 3;
+  stroke-linejoin: round;
+}
+
+.bf-halo .bf-label-box {
+  fill: #fff;
+  stroke: #fff;
+  stroke-width: 5;
+}
+
+.bf-halo .bf-shape-text {
+  visibility: hidden;
 }
 
 .bf-moving {
@@ -87,7 +135,7 @@
 .bf-pin circle {
   fill: var(--accent, #0070f3);
   stroke: var(--surface, #fff);
-  stroke-width: 2;
+  stroke-width: 1.5;
 }
 
 .bf-pin text {
@@ -120,23 +168,19 @@
 }
 
 .bf-layer .bf-delete-handle circle {
-  fill: var(--surface, #fff);
-  stroke: var(--bf-mark);
+  fill: var(--bf-mark);
+  stroke: #fff;
   stroke-width: 1.5;
+  filter: drop-shadow(0 1px 2px rgb(0 0 0 / 0.35));
 }
 
-.bf-layer .bf-delete-handle path {
-  stroke: var(--bf-mark);
-  stroke-width: 1.75;
-  stroke-linecap: round;
+.bf-layer .bf-delete-handle svg {
+  color: #fff;
+  pointer-events: none;
 }
 
 .bf-layer .bf-delete-handle:hover circle {
-  fill: var(--bf-mark);
-}
-
-.bf-layer .bf-delete-handle:hover path {
-  stroke: #fff;
+  fill: #c9333a;
 }
 
 .bf-highlight {
@@ -201,6 +245,64 @@
 
 .bf-panel[hidden] {
   display: none;
+}
+
+/* The compose form: one labelled block per step. */
+.bf-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--radius, 8px);
+  background: var(--surface-subtle, #f5f5f5);
+  border: 1px solid var(--border, #e5e5e5);
+}
+
+.bf-section-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text, #171717);
+}
+
+.bf-optional {
+  font-weight: 400;
+  color: var(--text-muted, #737373);
+}
+
+/* Title and Close stay in view at the top, Send and Cancel at the bottom,
+   however far the form scrolls. The panel's own padding is 16px. */
+/* "Discard your changes?" takes the footer's place until answered. */
+.bf-confirm {
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.bf-confirm-text {
+  flex-basis: 100%;
+  margin: 0 0 4px;
+  font-weight: 600;
+}
+
+.bf-panel-head {
+  position: sticky;
+  top: -16px;
+  z-index: 1;
+  margin: -16px -16px 0;
+  padding: 16px 16px 8px;
+  background: var(--surface, #fff);
+}
+
+.bf-footer {
+  position: sticky;
+  bottom: -16px;
+  z-index: 1;
+  display: flex;
+  gap: 6px;
+  margin: 0 -16px -16px;
+  padding: 12px 16px 16px;
+  background: var(--surface, #fff);
+  border-top: 1px solid var(--border, #e5e5e5);
 }
 
 .bf-panel-head {
@@ -302,32 +404,9 @@
   resize: vertical;
 }
 
-.bf-label {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text, #171717);
-}
-
 .bf-comment-input {
   min-height: 120px;
   font-size: 15px;
-}
-
-/* The comment and, for a guest, their name share one tinted block. The name
-   sits under a divider with a smaller field: it's who is writing, not what. */
-.bf-message {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 12px;
-  border-radius: var(--radius, 8px);
-  background: var(--surface-subtle, #f5f5f5);
-  border: 1px solid var(--border, #e5e5e5);
-}
-
-.bf-name-field {
-  padding-top: 12px;
-  border-top: 1px solid var(--border, #e5e5e5);
 }
 
 .bf-root .bf-input-sm {

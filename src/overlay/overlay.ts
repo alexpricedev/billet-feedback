@@ -33,6 +33,9 @@ import {
   boxFromDrag,
   isTooSmall,
   type Point,
+  type ResizeHandle,
+  resizeHandles,
+  resizeShape,
   toAbsolute,
   toRelative,
   translateShape,
@@ -91,6 +94,13 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
   let drag: { start: Point; current: Point } | null = null;
   // A drawing in the draft being dragged to a new place.
   let moving: { index: number; start: Point; original: Shape } | null = null;
+  // One end of an arrow or one corner of a box being dragged to reshape it.
+  let resizing: {
+    index: number;
+    handle: ResizeHandle;
+    start: Point;
+    original: Shape;
+  } | null = null;
   // The draft drawing last clicked: it shows a × and the Delete key removes it.
   let selected: number | null = null;
   let status = "";
@@ -102,6 +112,10 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
   let editingId: number | null = null;
   // Delete asks twice: the id whose "Delete" has been pressed once.
   let confirmDeleteId: number | null = null;
+  // What an edit started from, to tell whether anything has changed.
+  let editOriginal: { comment: string; shapes: string } | null = null;
+  // Asking "Discard your changes?" before a Cancel or a Close goes through.
+  let confirmingDiscard: "cancel" | "close" | null = null;
   let focusedId: number | null = null;
   // Form values survive re-renders of the panel.
   let comment = "";
@@ -110,6 +124,11 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
   let focusComment = false;
   // Where a text label is being typed, in document coordinates.
   let pendingText: Point | null = null;
+
+  // Every listener on document or window is tied to this, so destroy() can
+  // take the overlay off the page completely.
+  const lifetime = new AbortController();
+  const { signal } = lifetime;
 
   // --- Fixed DOM -----------------------------------------------------------
   const root = own(
@@ -223,13 +242,43 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
         }),
       );
     } else {
-      group.append(
+      // A label always sits in a small box. The box starts at an estimated
+      // size and fitLabels() sizes it to the text once it is on the page.
+      const label = s("g", { class: "bf-label" });
+      label.append(
+        s("rect", {
+          class: "bf-label-box",
+          x: shape.x - 6,
+          y: shape.y - 16,
+          width: shape.text.length * 8 + 12,
+          height: 22,
+          rx: 4,
+        }),
         s(
           "text",
           { class: "bf-shape-text", x: shape.x, y: shape.y },
           shape.text,
         ),
       );
+      group.append(label);
+    }
+  };
+
+  /** Size each label's box to its text, now that the browser has laid it out. */
+  const fitLabels = () => {
+    for (const label of Array.from(layer.querySelectorAll("g.bf-label"))) {
+      const text = label.querySelector("text") as SVGGraphicsElement | null;
+      const box = label.querySelector("rect");
+      try {
+        const b = text?.getBBox?.();
+        if (!b || !box || b.width === 0) continue;
+        box.setAttribute("x", String(b.x - 6));
+        box.setAttribute("y", String(b.y - 3));
+        box.setAttribute("width", String(b.width + 12));
+        box.setAttribute("height", String(b.height + 6));
+      } catch {
+        // No layout (as in tests): keep the estimate.
+      }
     }
   };
 
@@ -287,18 +336,32 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
     group.append(pin);
   };
 
-  /** Where a drawing's × goes: just off its top-right corner. */
-  const cornerOf = (shape: Shape, drawn: SVGElement): Point => {
+  /**
+   * Where a drawing's delete button goes, close to the drawing itself. For an
+   * arrow that's beside the middle of the line: the corner of its bounding box
+   * can be a long way from a diagonal arrow.
+   */
+  const deleteSpot = (shape: Shape, drawn: SVGElement): Point => {
     if (shape.kind === "arrow") {
-      return {
-        x: Math.max(shape.x1, shape.x2) + 10,
-        y: Math.min(shape.y1, shape.y2) - 10,
+      const mid = {
+        x: (shape.x1 + shape.x2) / 2,
+        y: (shape.y1 + shape.y2) / 2,
       };
+      const length = Math.hypot(shape.x2 - shape.x1, shape.y2 - shape.y1) || 1;
+      // A unit step at right angles to the line, on its upper side.
+      let nx = -(shape.y2 - shape.y1) / length;
+      let ny = (shape.x2 - shape.x1) / length;
+      if (ny > 0) {
+        nx = -nx;
+        ny = -ny;
+      }
+      return { x: mid.x + nx * 20, y: mid.y + ny * 20 };
     }
     if (shape.kind === "box") {
-      return { x: shape.x + shape.width + 4, y: shape.y - 4 };
+      // Just outside the right edge, clear of the top-right resize grip.
+      return { x: shape.x + shape.width + 24, y: shape.y + 6 };
     }
-    // Text: measure it where the browser can, else estimate.
+    // Text: just past the right edge of its box, measured where possible.
     let width = shape.text.length * 8;
     try {
       const label = drawn.querySelector("text") as SVGGraphicsElement | null;
@@ -307,28 +370,45 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
     } catch {
       // Not laid out yet (or no layout at all, as in tests).
     }
-    return { x: shape.x + width + 8, y: shape.y - 16 };
+    return { x: shape.x + width + 22, y: shape.y - 6 };
   };
 
-  /** A small × on the selected drawing. Pressing it deletes the drawing. */
+  /** The selected drawing's delete button: Lucide's "trash" on a coral disc. */
   const deleteHandle = (
     shape: Shape,
     drawn: SVGElement,
     index: number,
   ): SVGElement => {
-    const at = cornerOf(shape, drawn);
+    const at = deleteSpot(shape, drawn);
     const handle = s("g", {
       class: "bf-delete-handle",
       "data-delete": index,
       role: "button",
       "aria-label": "Delete this drawing",
     });
-    handle.append(
-      s("circle", { cx: at.x, cy: at.y, r: 9 }),
-      s("path", {
-        d: `M${at.x - 3.5} ${at.y - 3.5}L${at.x + 3.5} ${at.y + 3.5}M${at.x + 3.5} ${at.y - 3.5}L${at.x - 3.5} ${at.y + 3.5}`,
-      }),
-    );
+    const size = 14;
+    const icon = s("svg", {
+      x: at.x - size / 2,
+      y: at.y - size / 2,
+      width: size,
+      height: size,
+      viewBox: "0 0 24 24",
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": 2,
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+    });
+    for (const d of [
+      "M10 11v6",
+      "M14 11v6",
+      "M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6",
+      "M3 6h18",
+      "M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2",
+    ]) {
+      icon.append(s("path", { d }));
+    }
+    handle.append(s("circle", { cx: at.x, cy: at.y, r: 13 }), icon);
     return handle;
   };
 
@@ -401,10 +481,29 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
             }),
           );
         }
+        if (selected === index) {
+          // A white border under the selected drawing, so you can see which.
+          const halo = s("g", { class: "bf-halo" });
+          drawShape(placed, halo);
+          handle.append(halo);
+        }
         drawShape(placed, handle);
         g.append(handle);
         if (selected === index && !moving) {
-          g.append(deleteHandle(placed, handle, index));
+          // Grab points to reshape it, and (unless mid-reshape) its bin.
+          for (const { handle: name, at } of resizeHandles(placed)) {
+            g.append(
+              s("circle", {
+                class: `bf-resize bf-resize-${name}`,
+                cx: at.x,
+                cy: at.y,
+                r: 6,
+                "data-handle": name,
+                "data-index": index,
+              }),
+            );
+          }
+          if (!resizing) g.append(deleteHandle(placed, handle, index));
         }
       });
       if (drag && tool && tool !== "text") {
@@ -431,6 +530,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
       placeHighlight(draft.element);
     }
 
+    fitLabels();
     layer.classList.toggle("bf-drawing", mode === "composing" && tool !== null);
     // While picking, pins must not catch the click meant for the element under them.
     layer.classList.toggle("bf-passive", mode === "picking");
@@ -458,7 +558,9 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
       h(
         "div",
         { class: "bf-panel-head-actions" },
-        button("Close", close, "bf-close", { "aria-label": "Close feedback" }),
+        button("Close", requestClose, "bf-close", {
+          "aria-label": "Close feedback",
+        }),
         minimiseButton(),
       ),
     );
@@ -657,10 +759,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
         ? "Click the page where the label should go, then type."
         : tool
           ? "Drag on the page to draw."
-          : "Pick a tool to draw on the page (optional).";
-    const moveHint = draft?.shapes.length
-      ? " Drag a drawing to move it; click it, then × or Delete, to remove it."
-      : "";
+          : "Pick a tool, then draw on the page.";
 
     if (focusComment) {
       focusComment = false;
@@ -669,58 +768,138 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
 
     return [
       header(editingId !== null ? "Edit feedback" : "Add feedback"),
-      h(
-        "div",
-        { class: "bf-tools", role: "group", "aria-label": "Drawing tools" },
-        toolButton("arrow", "Arrow"),
-        toolButton("box", "Box"),
-        toolButton("text", "Text"),
-      ),
-      h("p", { class: "bf-hint" }, toolHint + moveHint),
-      // The message and who it's from, together in one tinted block.
-      h(
-        "div",
-        { class: "bf-message" },
+      section(
+        h(
+          "h3",
+          { class: "bf-section-title" },
+          "Draw on the page ",
+          h("span", { class: "bf-optional" }, "optional"),
+        ),
         h(
           "div",
-          { class: "bf-field" },
-          h("label", { class: "bf-label", for: "bf-comment" }, "Comment"),
-          commentBox,
+          { class: "bf-tools", role: "group", "aria-label": "Drawing tools" },
+          toolButton("arrow", "Arrow"),
+          toolButton("box", "Box"),
+          toolButton("text", "Text"),
         ),
-        nameInput
+        h("p", { class: "bf-hint" }, toolHint),
+        draft?.shapes.length
           ? h(
-              "div",
-              { class: "bf-field bf-name-field" },
-              h("label", { class: "bf-label", for: "bf-name" }, "Your name"),
-              nameInput,
-              h(
-                "p",
-                { class: "bf-hint" },
-                "Shown as “(not signed in)”. Sign in to comment as yourself.",
-              ),
+              "p",
+              { class: "bf-hint" },
+              "Drag a drawing to move it. Click one, then Backspace or its bin, to remove it.",
             )
           : null,
       ),
-      statusLine(),
-      h(
-        "div",
-        { class: "bf-actions" },
-        button(
-          busy
-            ? "Saving…"
-            : editingId !== null
-              ? "Save changes"
-              : "Send feedback",
-          () => void submit(),
-          "bf-primary",
-          {
-            disabled: busy,
-          },
-        ),
-        button("Cancel", cancelDraft, "", { disabled: busy }),
+      section(
+        h("label", { class: "bf-section-title", for: "bf-comment" }, "Comment"),
+        commentBox,
       ),
+      nameInput
+        ? section(
+            h(
+              "label",
+              { class: "bf-section-title", for: "bf-name" },
+              "Your name",
+            ),
+            nameInput,
+            h(
+              "p",
+              { class: "bf-hint" },
+              "Shown as “(not signed in)”. Sign in to comment as yourself.",
+            ),
+          )
+        : null,
+      statusLine(),
+      confirmingDiscard
+        ? h(
+            "div",
+            {
+              class: "bf-footer bf-confirm",
+              role: "alertdialog",
+              "aria-label": "Discard your changes?",
+            },
+            h("p", { class: "bf-confirm-text" }, "Discard your changes?"),
+            button("Keep editing", keepEditing, "bf-primary"),
+            button("Discard", discardChanges, "bf-danger"),
+          )
+        : h(
+            "div",
+            { class: "bf-footer" },
+            button(
+              busy
+                ? "Saving…"
+                : editingId !== null
+                  ? "Save changes"
+                  : "Send feedback",
+              () => void submit(),
+              "bf-primary",
+              {
+                disabled: busy,
+              },
+            ),
+            button("Cancel", requestCancel, "", { disabled: busy }),
+          ),
     ];
   };
+
+  /**
+   * True when leaving now would lose something: a new draft with a comment or
+   * drawings, or an edit that differs from what was saved. A guest's name
+   * doesn't count, since it is kept for the next item anyway.
+   */
+  function isDirty(): boolean {
+    if (mode !== "composing" || !draft) return false;
+    const shapes = JSON.stringify(draft.shapes);
+    if (editOriginal) {
+      return (
+        comment.trim() !== editOriginal.comment.trim() ||
+        shapes !== editOriginal.shapes
+      );
+    }
+    return (
+      comment.trim() !== "" || draft.shapes.length > 0 || pendingText !== null
+    );
+  }
+
+  /** Cancel, unless that would lose work: then ask first. */
+  function requestCancel() {
+    if (isDirty()) {
+      confirmingDiscard = "cancel";
+      minimised = false;
+      render();
+      return;
+    }
+    cancelDraft();
+  }
+
+  /** Close, unless that would lose work: then ask first. */
+  function requestClose() {
+    if (isDirty()) {
+      confirmingDiscard = "close";
+      minimised = false;
+      render();
+      return;
+    }
+    close();
+  }
+
+  function keepEditing() {
+    confirmingDiscard = null;
+    render();
+  }
+
+  function discardChanges() {
+    const then = confirmingDiscard;
+    confirmingDiscard = null;
+    if (then === "close") close();
+    else cancelDraft();
+  }
+
+  /** One labelled block of the compose form. */
+  function section(...children: (Node | null)[]) {
+    return h("section", { class: "bf-section" }, ...children);
+  }
 
   const renderPanel = () => {
     const shown = mode !== "closed" && !minimised;
@@ -898,7 +1077,13 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
   // A press on the layer would otherwise move focus to the page, taking it
   // straight back off a text label that has just opened.
   layer.addEventListener("mousedown", (event) => {
-    if (mode === "composing" && (tool || movableIndex(event) !== null)) {
+    const onHandle =
+      event.target instanceof Element &&
+      event.target.closest("[data-handle], [data-delete]");
+    if (
+      mode === "composing" &&
+      (tool || onHandle || movableIndex(event) !== null)
+    ) {
       event.preventDefault();
     }
   });
@@ -935,6 +1120,24 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
       deleteShape(Number(del.getAttribute("data-delete")));
       return;
     }
+    // A grab point on the selected drawing reshapes it.
+    const grip = target?.closest("[data-handle]");
+    if (grip) {
+      const gripIndex = Number(grip.getAttribute("data-index"));
+      const original = draft.shapes[gripIndex];
+      if (original) {
+        event.preventDefault();
+        resizing = {
+          index: gripIndex,
+          handle: grip.getAttribute("data-handle") as ResizeHandle,
+          start: at,
+          original,
+        };
+        layer.setPointerCapture?.(event.pointerId);
+        renderLayer();
+        return;
+      }
+    }
     // Pressing on an existing drawing moves it, whichever tool is on.
     const index = movableIndex(event);
     const shape = index === null ? undefined : draft.shapes[index];
@@ -942,6 +1145,10 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
       event.preventDefault();
       commitText();
       selected = index;
+      // Let go of the comment box (or any field), so Backspace and Delete
+      // reach the drawing rather than editing text.
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && root.contains(active)) active.blur();
       moving = { index, start: at, original: shape };
       layer.setPointerCapture?.(event.pointerId);
       renderLayer();
@@ -961,6 +1168,17 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
   });
 
   layer.addEventListener("pointermove", (event) => {
+    if (resizing && draft) {
+      const at = pagePoint(event);
+      draft.shapes[resizing.index] = resizeShape(
+        resizing.original,
+        resizing.handle,
+        at.x - resizing.start.x,
+        at.y - resizing.start.y,
+      );
+      renderLayer();
+      return;
+    }
     if (moving && draft) {
       const at = pagePoint(event);
       draft.shapes[moving.index] = translateShape(
@@ -977,6 +1195,11 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
   });
 
   const endDrag = () => {
+    if (resizing) {
+      resizing = null;
+      renderLayer();
+      return;
+    }
     if (moving) {
       moving = null;
       renderLayer();
@@ -1006,6 +1229,8 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
   layer.addEventListener("pointerup", endDrag);
   layer.addEventListener("pointercancel", () => {
     if (moving && draft) draft.shapes[moving.index] = moving.original;
+    if (resizing && draft) draft.shapes[resizing.index] = resizing.original;
+    resizing = null;
     moving = null;
     drag = null;
     renderLayer();
@@ -1142,6 +1367,10 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
       shapes: p.item.shapes.map((shape) => ({ ...shape })),
     };
     comment = p.item.comment;
+    editOriginal = {
+      comment: p.item.comment,
+      shapes: JSON.stringify(p.item.shapes),
+    };
     tool = null;
     mode = "composing";
     minimised = false;
@@ -1167,6 +1396,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
         p.item.id === id ? { ...p, item: saved } : p,
       );
       editingId = null;
+      editOriginal = null;
       draft = null;
       tool = null;
       comment = "";
@@ -1209,6 +1439,9 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
   }
 
   function cancelDraft() {
+    confirmingDiscard = null;
+    editOriginal = null;
+    comment = "";
     selected = null;
     editingId = null;
     confirmDeleteId = null;
@@ -1230,6 +1463,9 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
   }
 
   function close() {
+    confirmingDiscard = null;
+    editOriginal = null;
+    comment = "";
     minimised = false;
     editingId = null;
     confirmDeleteId = null;
@@ -1255,35 +1491,84 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
       minimised = false;
       render();
     } else if (mode === "closed") open();
-    else close();
+    else requestClose();
   });
 
-  document.addEventListener("keydown", (event) => {
-    // Delete or Backspace removes the selected drawing, unless you're typing.
-    if (
-      (event.key === "Delete" || event.key === "Backspace") &&
-      mode === "composing" &&
-      selected !== null
-    ) {
-      const typing =
-        event.target instanceof Element &&
-        event.target.closest("input, textarea, [contenteditable]");
-      if (!typing) {
+  // Leaving or reloading the page with unsaved work: the browser asks first.
+  window.addEventListener(
+    "beforeunload",
+    (event) => {
+      if (!isDirty()) return;
+      event.preventDefault();
+      // Older browsers need this set to show their prompt.
+      event.returnValue = "";
+    },
+    { signal },
+  );
+
+  // While a draft is open the page is frozen: a stray click on a link or a
+  // button would navigate away or submit a form and lose the draft. Scrolling
+  // still works, and the overlay's own controls are untouched.
+  for (const type of ["click", "submit", "auxclick"] as const) {
+    document.addEventListener(
+      type,
+      (event) => {
+        if (mode !== "composing") return;
+        const target = event.target instanceof Element ? event.target : null;
+        if (target && isOwn(target)) return;
         event.preventDefault();
-        deleteShape(selected);
-        return;
-      }
-    }
-    if (event.key !== "Escape" || mode === "closed") return;
-    // Escape first lets go of a selected drawing, then cancels.
-    if (mode === "composing" && selected !== null) {
+        event.stopPropagation();
+      },
+      { capture: true, signal },
+    );
+  }
+
+  // A click anywhere but the selected drawing (or its delete button) lets go
+  // of it: on the page, the panel or the comment box.
+  document.addEventListener(
+    "pointerdown",
+    (event) => {
+      if (selected === null) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest(".bf-movable, [data-delete], [data-handle]")) return;
       selected = null;
       renderLayer();
-      return;
-    }
-    if (mode === "picking" || mode === "composing") cancelDraft();
-    else close();
-  });
+    },
+    { capture: true, signal },
+  );
+
+  document.addEventListener(
+    "keydown",
+    (event) => {
+      // Delete or Backspace removes the selected drawing, unless you're typing.
+      if (
+        (event.key === "Delete" || event.key === "Backspace") &&
+        mode === "composing" &&
+        selected !== null
+      ) {
+        const typing =
+          event.target instanceof Element &&
+          event.target.closest("input, textarea, [contenteditable]");
+        if (!typing) {
+          event.preventDefault();
+          deleteShape(selected);
+          return;
+        }
+      }
+      if (event.key !== "Escape" || mode === "closed") return;
+      // Escape first lets go of a selected drawing, then cancels.
+      if (mode === "composing" && selected !== null) {
+        selected = null;
+        renderLayer();
+        return;
+      }
+      if (confirmingDiscard) keepEditing();
+      else if (mode === "composing") requestCancel();
+      else if (mode === "picking") cancelDraft();
+      else close();
+    },
+    { signal },
+  );
 
   // Pins follow their elements when the page reflows.
   let frame = 0;
@@ -1294,16 +1579,24 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
       renderLayer();
     });
   };
-  window.addEventListener("resize", schedule);
-  if (typeof ResizeObserver !== "undefined") {
-    new ResizeObserver(schedule).observe(document.body);
-  }
+  window.addEventListener("resize", schedule, { signal });
+  const resizeObserver =
+    typeof ResizeObserver !== "undefined" ? new ResizeObserver(schedule) : null;
+  resizeObserver?.observe(document.body);
 
   render();
 
   return {
     open,
     close,
+    /** Take the overlay off the page: its elements and every listener. */
+    destroy() {
+      stopPicking();
+      lifetime.abort();
+      resizeObserver?.disconnect();
+      if (frame) cancelAnimationFrame(frame);
+      root.remove();
+    },
     /** For tests: the current state. */
     get state() {
       return { mode, placed, draft, tool, status, session };

@@ -49,7 +49,7 @@ tickets to GitHub automatically.
   - `./migration`: `up` and `down`
   - `./config`: `feedbackEnabled`, `feedbackEnvProblem`, `feedbackPosition` and `POSITION_META`, with no server imports
   - `./admin`: the `FeedbackAdmin` Preact component
-  - `./overlay`: the browser entry
+  - `./overlay`: the browser entry. It mounts itself; `mountOverlay()` returns `destroy()` for tests
   - `./overlay.css`
 - **Table**: `feedback_item`, created by the package's migration. It alters no other table.
 - **Routes**:
@@ -69,19 +69,27 @@ tickets to GitHub automatically.
 ## Leaving feedback
 
 1. Click **Feedback**, then **Add feedback**, then the part of the page your feedback is about. The element is outlined and a pin marks where you clicked.
-2. Draw on the page if it helps. Each drawing is optional:
+2. The panel then has one section per step: **Draw on the page** (optional), **Comment**, and **Your name** if you're not signed in. **Send feedback** and **Cancel** stay pinned to the bottom of the panel.
+3. Draw on the page if it helps:
    - **Arrow** or **Box**: drag on the page.
-   - **Text**: click where the label should go, then type. **Enter** keeps it and **Esc** drops it.
-3. Change your drawings before sending:
-   - Drag any arrow, box or label to move it.
-   - Click one to select it, then press its **×** or the **Delete** key to remove it. **Esc** deselects.
-4. Write your comment. If you're not signed in, add your name; it is shown as "Your name (not signed in)".
-5. Press **Send feedback**.
+   - **Text**: click where the label should go, then type. **Enter** keeps it and **Esc** drops it. Every label sits in a small box of its own.
+4. Change your drawings before sending:
+   - **Move:** drag any arrow, box or label.
+   - **Select:** click a drawing. It gets a thin white border.
+   - **Resize:** drag the round grips on a selected arrow's ends or a selected box's corners.
+   - **Delete:** press **Backspace**, **Delete** or the selected drawing's bin.
+   - **Deselect:** click anywhere else, or press **Esc**.
+5. Write your comment. If you're not signed in, add your name; it is shown as "Your name (not signed in)".
+6. Press **Send feedback**.
+
+While you're adding or editing feedback, the page itself is frozen: its links, buttons and forms don't respond, so a stray click can't navigate away. Scrolling still works.
+
+**Unsaved work is never thrown away without asking.** **Close**, **Cancel** or **Esc** with unsaved changes asks "Discard your changes?" first, and **Esc** again means keep editing. Leaving or reloading the page brings up the browser's own "Leave site?" prompt. An empty draft closes without asking.
 
 In the panel:
 
 - Every open item on the page has a numbered pin. Click a number, or the item in the list, to see that item's drawings. Only the selected item's drawings are shown, so a busy page stays readable.
-- Items you wrote have **Edit** and **Delete** buttons while they are still open. **Delete** asks twice.
+- Items you wrote have **Edit** and **Delete** buttons while they are still open. **Edit** reopens the item with its comment and drawings; press **Save changes** when you're done. **Delete** asks twice.
 - An item whose element has gone from the page is marked "Element no longer found", with a grey pin at its last known position.
 - The **minimise** icon, next to **Close**, tucks the panel away without losing your place: a half-written comment, your drawings and the pins all stay. The button then reads **Show feedback**, or **Show feedback (draft)** if you're part way through.
 - On phones the panel is a sheet across the bottom of the screen, so the page stays visible above it.

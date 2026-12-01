@@ -138,3 +138,88 @@ export const translateShape = (shape: Shape, dx: number, dy: number): Shape => {
       return { ...shape, x: round1(shape.x + dx), y: round1(shape.y + dy) };
   }
 };
+
+/** The grab points on a selected drawing: an arrow's ends, a box's corners. */
+export type ResizeHandle = "start" | "end" | "nw" | "ne" | "sw" | "se";
+
+/** The handles a shape has, and where each one sits. Text has none. */
+export const resizeHandles = (
+  shape: Shape,
+): { handle: ResizeHandle; at: Point }[] => {
+  if (shape.kind === "arrow") {
+    return [
+      { handle: "start", at: { x: shape.x1, y: shape.y1 } },
+      { handle: "end", at: { x: shape.x2, y: shape.y2 } },
+    ];
+  }
+  if (shape.kind === "box") {
+    const right = shape.x + shape.width;
+    const bottom = shape.y + shape.height;
+    return [
+      { handle: "nw", at: { x: shape.x, y: shape.y } },
+      { handle: "ne", at: { x: right, y: shape.y } },
+      { handle: "sw", at: { x: shape.x, y: bottom } },
+      { handle: "se", at: { x: right, y: bottom } },
+    ];
+  }
+  return [];
+};
+
+/**
+ * The shape after dragging one of its handles by (dx, dy). An arrow's end
+ * moves on its own; a box's corner moves while the opposite corner stays put,
+ * and dragging past it flips the box rather than giving it a negative size.
+ */
+export const resizeShape = (
+  shape: Shape,
+  handle: ResizeHandle,
+  dx: number,
+  dy: number,
+): Shape => {
+  if (shape.kind === "arrow") {
+    return handle === "start"
+      ? { ...shape, x1: round1(shape.x1 + dx), y1: round1(shape.y1 + dy) }
+      : handle === "end"
+        ? { ...shape, x2: round1(shape.x2 + dx), y2: round1(shape.y2 + dy) }
+        : shape;
+  }
+  if (shape.kind === "box") {
+    const left = shape.x;
+    const top = shape.y;
+    const right = shape.x + shape.width;
+    const bottom = shape.y + shape.height;
+    // The dragged corner, and the one diagonally opposite that stays put.
+    const corners: Record<string, [Point, Point]> = {
+      nw: [
+        { x: left + dx, y: top + dy },
+        { x: right, y: bottom },
+      ],
+      ne: [
+        { x: right + dx, y: top + dy },
+        { x: left, y: bottom },
+      ],
+      sw: [
+        { x: left + dx, y: bottom + dy },
+        { x: right, y: top },
+      ],
+      se: [
+        { x: right + dx, y: bottom + dy },
+        { x: left, y: top },
+      ],
+    };
+    const pair = corners[handle];
+    if (!pair) return shape;
+    const [moved, fixed] = pair;
+    const box = boxFromDrag(fixed, moved);
+    return box.kind === "box"
+      ? {
+          kind: "box",
+          x: round1(box.x),
+          y: round1(box.y),
+          width: round1(box.width),
+          height: round1(box.height),
+        }
+      : shape;
+  }
+  return shape;
+};
