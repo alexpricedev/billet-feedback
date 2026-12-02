@@ -8,12 +8,20 @@ Nothing leaves the app. There's no third-party script, no second service and no 
 
 > **Staging only.** `FEEDBACK_ENABLED=true` opens a write surface to anyone who can reach the site, signed in or not. Set it on staging hosts and nowhere else. Putting staging behind basic auth is recommended.
 
+> **Needs Billet 7.3.0 or later.** The overlay is two browser bundles, `feedback.js` and `feedback.css`, and a fork registers them in core's `BUNDLES` list, which arrived in Billet 7.3.0. Check the version line in your fork's `.billet-version`. If it's older, [update your Billet core](#update-your-billet-core-first) before installing this package. An older core has no `BUNDLES` list, so wiring step 5 has nowhere to go: the bundles are never built or put on the page, and the Feedback button never appears. Hand-editing the old build scripts and layouts instead isn't supported.
+
 ## Copy this to your coding agent
 
 Paste this into your agent (Claude Code, Cursor, etc.):
 
 ```text
 Install and wire up @alexpricedev/billet-feedback in this Billet app.
+
+0. Check the Billet version in this repo's .billet-version. If it's
+   older than 7.3.0, stop and tell me: Billet core needs updating to
+   7.3.0 or later first, because this package's browser bundles are
+   registered in the BUNDLES list that release added. Don't update
+   core as part of this task.
 
 1. Read the package README first:
    https://github.com/alexpricedev/billet-feedback#readme.
@@ -44,6 +52,7 @@ tickets to GitHub automatically.
 
 - **Package**: `@alexpricedev/billet-feedback`
 - **Install**: `bun add @alexpricedev/billet-feedback` (see [step 1](#1-install-and-add-the-migration))
+- **Requires**: Billet 7.3.0 or later (read `.billet-version`), for the `BUNDLES` list the overlay's bundles are registered in. On an older core, stop: core needs updating first.
 - **Runtime**: Bun 1.2 or later, PostgreSQL. Uses Bun's `SQL`. `preact` is a peer dependency, for the admin list only.
 - **Env**: `FEEDBACK_ENABLED` (`true` turns it on, staging only) and `FEEDBACK_POSITION` (where the button sits; defaults to `bottom-right`)
 - **Exports**:
@@ -133,7 +142,27 @@ In the panel:
 
 ## Wire up a Billet app
 
-This needs Billet 7.3.0 or later, which has the `BUNDLES` list in `src/server/services/bundles.ts`. Seven files change, plus two lines in your test environment. Your fork edits each of them, as with billet-analytics.
+Seven files change, plus two lines in your test environment. Your fork edits each of them, as with billet-analytics.
+
+### Update your Billet core first
+
+This needs Billet 7.3.0 or later. Before 7.3.0, each bundle was listed by hand in four places (the `build:client`/`build:css`/`dev:*` scripts, `BUNDLE_FILENAMES`, production fingerprinting and the layouts), with no way to add one only on some requests. 7.3.0 replaced them with a single list, `BUNDLES` in `src/server/services/bundles.ts`, and step 5 below adds this package's two bundles to it.
+
+1. Read the version line in your fork's `.billet-version`. If it says 7.3.0 or later, skip to [step 1](#1-install-and-add-the-migration).
+2. Otherwise, bring in upstream Billet up to at least `v7.3.0`. For a fork that tracks upstream with git, for example:
+
+   ```bash
+   git remote add upstream https://github.com/alexpricedev/Billet.git   # once
+   git fetch upstream --tags
+   git merge v7.3.0
+   ```
+
+3. Read Billet's [CHANGELOG](https://github.com/alexpricedev/Billet/blob/main/CHANGELOG.md) for every version between yours and the one you merged, and make the changes listed under **Breaking changes**. For 7.3.0 itself:
+   - An entry point you added by editing `build:client`, `build:css`, `dev:client`, `dev:css` or `BUNDLE_FILENAMES` moves to an entry in `BUNDLES`.
+   - An edit you made to the `main.css` `<link>` or `main.js` `<script>` in `layouts.tsx` is re-applied on top of the new loops. Expect a merge conflict there and nowhere else.
+4. Update `.billet-version` to the version you merged, then run `bun run check`, `bun run test` and `bun run test:browser`.
+
+Once your core is on 7.3.0 or later, carry on with [step 1](#1-install-and-add-the-migration).
 
 ### 1. Install and add the migration
 
