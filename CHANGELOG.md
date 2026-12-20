@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented here. This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+Added
+
+- A daily email digest of new feedback, optional (README step 8). Needs Billet 7.5.0 or later for `EmailService.send` and the `JOBS` list; everything else still runs on 7.3.0.
+  - `createDigest` builds it, and its `job` is an entry for core's `JOBS`: 17:00 Europe/London by default, never at boot.
+  - `FEEDBACK_DIGEST_TO` names who gets it, comma-separated. `feedbackEnvProblem` refuses anything that isn't an address. Unset means no digest.
+  - A second migration, `@alexpricedev/billet-feedback/migration-digest`, adds `feedback_item.notified_at` and marks existing items as sent.
+  - Items are marked and sent in one transaction, so a failed send leaves them for the next digest, and an advisory lock means only one instance of a multi-instance deploy sends.
+
 ## [0.1.0]
 
 Added

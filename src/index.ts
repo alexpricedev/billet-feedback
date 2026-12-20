@@ -1,12 +1,25 @@
 export type { AdminItem, AdminPageProps } from "./admin";
 export {
+  DIGEST_TO_ENV_VAR,
   FEEDBACK_ENV_VAR,
+  feedbackDigestRecipients,
   feedbackEnabled,
   feedbackEnvProblem,
   feedbackPosition,
   POSITION_ENV_VAR,
   POSITION_META,
 } from "./config";
+export {
+  createDigest,
+  DEFAULT_DIGEST_SCHEDULE,
+  DEFAULT_DIGEST_TIME_ZONE,
+  type DigestConfig,
+  type DigestEmail,
+  type DigestJob,
+  type DigestResult,
+  type FeedbackDigest,
+  renderDigest,
+} from "./digest";
 export {
   type CsrfResult,
   createFeedback,

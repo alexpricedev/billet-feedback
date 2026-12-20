@@ -16,6 +16,11 @@
       "import": "./src/migration.ts",
       "default": "./src/migration.ts"
     },
+    "./migration-digest": {
+      "types": "./src/migration-digest.ts",
+      "import": "./src/migration-digest.ts",
+      "default": "./src/migration-digest.ts"
+    },
     "./config": {
       "types": "./src/config.ts",
       "import": "./src/config.ts",

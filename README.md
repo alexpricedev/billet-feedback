@@ -25,7 +25,8 @@ Install and wire up @alexpricedev/billet-feedback in this Billet app.
 
 1. Read the package README first:
    https://github.com/alexpricedev/billet-feedback#readme.
-   Follow its "Wire up a Billet app" section, steps 1 to 7. Adapt the
+   Follow its "Wire up a Billet app" section, steps 1 to 7. Do step 8,
+   the daily email digest, only if I've asked for it. Adapt the
    snippets to this repo's file names and signatures where they differ;
    don't paste blindly.
 
@@ -52,17 +53,18 @@ tickets to GitHub automatically.
 
 - **Package**: `@alexpricedev/billet-feedback`
 - **Install**: `bun add @alexpricedev/billet-feedback` (see [step 1](#1-install-and-add-the-migration))
-- **Requires**: Billet 7.3.0 or later (read `.billet-version`), for the `BUNDLES` list the overlay's bundles are registered in. On an older core, stop: core needs updating first.
+- **Requires**: Billet 7.3.0 or later (read `.billet-version`), for the `BUNDLES` list the overlay's bundles are registered in. On an older core, stop: core needs updating first. The optional daily digest (step 8) needs Billet 7.5.0 or later.
 - **Runtime**: Bun 1.2 or later, PostgreSQL. Uses Bun's `SQL`. `preact` is a peer dependency, for the admin list only.
-- **Env**: `FEEDBACK_ENABLED` (`true` turns it on, staging only) and `FEEDBACK_POSITION` (where the button sits; defaults to `bottom-right`)
+- **Env**: `FEEDBACK_ENABLED` (`true` turns it on, staging only), `FEEDBACK_POSITION` (where the button sits; defaults to `bottom-right`) and `FEEDBACK_DIGEST_TO` (optional: comma-separated addresses for the daily digest)
 - **Exports**:
-  - `.`: `createFeedback`, the copy formats and the types
+  - `.`: `createFeedback`, `createDigest`, the copy formats and the types
   - `./migration`: `up` and `down`
+  - `./migration-digest`: `up` and `down` for the digest's `notified_at` column (optional, step 8)
   - `./config`: `feedbackEnabled`, `feedbackEnvProblem`, `feedbackPosition` and `POSITION_META`, with no server imports
   - `./admin`: the `FeedbackAdmin` Preact component
   - `./overlay`: the browser entry. It mounts itself; `mountOverlay()` returns `destroy()` for tests
   - `./overlay.css`
-- **Table**: `feedback_item`, created by the package's migration. It alters no other table.
+- **Table**: `feedback_item`, created by the package's migration. The optional digest migration adds a column to it. Neither alters any other table.
 - **Routes**:
   - `GET /feedback/api/session`
   - `GET` and `POST /feedback/api/items`
@@ -71,7 +73,7 @@ tickets to GitHub automatically.
   - `POST /admin/feedback/status`
   
   All of them answer 404 while the flag is off.
-- **Side effects**: none at import. The overlay bundle only reaches a page when the flag is on.
+- **Side effects**: none at import. The overlay bundle only reaches a page when the flag is on. The digest runs only once the fork adds `feedbackDigest.job` to core's `JOBS`.
 - **Verify the install**:
   1. With `FEEDBACK_ENABLED=true`, open any page and click **Feedback**, then **Add feedback**.
   2. Click an element, write a comment and send it.
@@ -399,6 +401,62 @@ import {
 
 Without the tag, the button goes bottom right.
 
+### 8. Email a daily digest (optional)
+
+Once a day, at 17:00 UK time by default, the app emails a list of the feedback that arrived since the last digest. Each page's items are grouped together, with a short preview of each comment and links into `/admin/feedback`. A day with nothing new sends nothing. It runs only while `FEEDBACK_ENABLED=true` and `FEEDBACK_DIGEST_TO` lists at least one address.
+
+This step needs **Billet 7.5.0 or later**, for `EmailService.send` and the `JOBS` list in `src/server/services/jobs.ts`. Steps 1 to 7 don't, so on an older core leave the digest out until you update.
+
+**Add the migration.** It adds a `notified_at` column to `feedback_item`, and marks every existing item as sent so the first digest isn't the whole backlog. Number it after the one from step 1:
+
+```ts
+// src/server/database/migrations/011_feedback_digest.ts
+export { down, up } from "@alexpricedev/billet-feedback/migration-digest";
+```
+
+**Create the digest** in `src/server/services/feedback.ts`, next to `feedback`. `adminUrl` and `appName` are functions so they're read when the digest runs, after `validateEnv()` has checked `APP_URL`:
+
+```ts
+import { createDigest } from "@alexpricedev/billet-feedback";
+import { getEmailService } from "./email";
+
+export const feedbackDigest = createDigest({
+  db,
+  send: ({ to, subject, html, text }) =>
+    getEmailService().send({ to: { email: to }, subject, html, text }),
+  adminUrl: () => new URL("/admin/feedback", process.env.APP_URL).href,
+  appName: () => process.env.APP_NAME as string,
+});
+```
+
+**Add it to `JOBS`** in `src/server/services/jobs.ts`. Core schedules it, logs a failed run, and stops it on shutdown:
+
+```ts
+import { feedbackDigest } from "./feedback";
+
+export const JOBS: readonly ScheduledJob[] = [
+  // …Billet's own entries…
+  // billet-feedback: the daily digest of new feedback (staging only).
+  feedbackDigest.job,
+];
+```
+
+**Set who gets it** on the staging host. The `feedbackEnvProblem()` check from step 6 already refuses a value that isn't a list of addresses:
+
+```bash
+FEEDBACK_DIGEST_TO=alex@example.com,sam@example.com
+```
+
+How it behaves:
+
+- **Nothing is lost, and nothing is sent twice.** Items are marked as sent in the same transaction that sends the email. If the send throws, the marks roll back and those items go in the next digest; core's job runner logs the failure. A day the app was down is covered too: the next digest picks up everything not yet sent.
+- **One email per deploy, not per instance.** Each instance runs the job, but a Postgres advisory lock lets only one of them send. The rest skip.
+- **Not at boot.** The entry has no `atBoot`, so a deploy never sends one.
+- **Only open items.** An item resolved or marked won't fix before the digest goes out is left out, and isn't sent later either. An item edited after its digest isn't sent again.
+- **One email per address.** If the provider takes the first address and refuses the second, the whole run rolls back and the first person gets those items again next time.
+
+To change the time, pass `schedule` (a cron expression) and `timeZone` (an IANA zone) to `createDigest`. To send one now, for example to check the wiring on staging, call `feedbackDigest.run()`. It resolves to what happened: `{ sent: true, items, recipients }`, or `{ sent: false, reason }` with `disabled`, `no_recipients`, `busy` or `nothing_new`.
+
 ## Getting feedback out
 
 `/admin/feedback` lists items newest first, with only open ones showing by default. You can filter it by page and by status (open, resolved, won't fix). Each row has:
@@ -434,9 +492,22 @@ Copying uses the clipboard API, which browsers only allow on HTTPS (or `localhos
 | `loginUrl` | `/login?next=…` | Your sign-in page lives somewhere else. |
 | `onError` | silent | Pass your logger. |
 
+The digest (`createDigest`, [step 8](#8-email-a-daily-digest-optional)) takes its own options:
+
+| Option | Default | Change when |
+|---|---|---|
+| `db` | (required) | Never: pass your guarded `db`. |
+| `send` | (required) | Delivers one email: `{ to, subject, html, text }`. |
+| `adminUrl` | (required) | The absolute URL of `/admin/feedback`, for the email's links. A string, or a function read on each run. |
+| `appName` | (required) | Shown in the subject line. A string, or a function read on each run. |
+| `schedule` | `0 17 * * *` | You want it at another time, or only on weekdays (`0 17 * * 1-5`). |
+| `timeZone` | `Europe/London` | Your team is somewhere else. |
+| `recipients` | `FEEDBACK_DIGEST_TO`, read per run | Tests, or a list that comes from somewhere else. |
+| `enabled` | `FEEDBACK_ENABLED === "true"`, read per run | Tests. |
+
 ## Not in v1
 
-Screenshots, replies on an item, notifications, and creating tickets automatically. On phones the panel works as a bottom sheet, but drawing with touch hasn't been tested. A later version may add a small separate service that creates GitHub issues from the agent and ticket formats, keeping the token off the Billet app.
+Screenshots, replies on an item, notifications other than the daily digest, and creating tickets automatically. On phones the panel works as a bottom sheet, but drawing with touch hasn't been tested. A later version may add a small separate service that creates GitHub issues from the agent and ticket formats, keeping the token off the Billet app.
 
 Pins and shapes are placed in document coordinates, so on an element with `position: fixed` they drift when the page scrolls.
 

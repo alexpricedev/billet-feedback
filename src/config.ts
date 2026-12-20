@@ -1,4 +1,4 @@
-// The FEEDBACK_ENABLED switch and FEEDBACK_POSITION. Imports only the
+// The FEEDBACK_ENABLED switch, FEEDBACK_POSITION and FEEDBACK_DIGEST_TO. Imports only the
 // dependency-free shared constants, so a fork's layout and its `validateEnv()`
 // can both use it without reaching server code.
 
@@ -46,8 +46,35 @@ export const feedbackEnvProblem = (env: Env = process.env): string | null => {
   if (position !== undefined && position !== "" && !isPosition(position)) {
     return `${POSITION_ENV_VAR} must be one of ${POSITIONS.join(", ")} (got "${position}").`;
   }
+  const bad = splitRecipients(env[DIGEST_TO_ENV_VAR]).find(
+    (address) => !LOOKS_LIKE_EMAIL.test(address),
+  );
+  if (bad !== undefined) {
+    return `${DIGEST_TO_ENV_VAR} must be email addresses separated by commas (got "${bad}").`;
+  }
   return null;
 };
+
+export const DIGEST_TO_ENV_VAR = "FEEDBACK_DIGEST_TO";
+
+// Catches typos and a stray name or semicolon, not RFC 5322: the provider is
+// the real judge of an address.
+const LOOKS_LIKE_EMAIL = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
+
+const splitRecipients = (value: string | undefined): string[] =>
+  (value ?? "")
+    .split(",")
+    .map((part) => part.trim())
+    .filter((part) => part !== "");
+
+/**
+ * Who gets the daily digest: FEEDBACK_DIGEST_TO, split on commas. Empty when
+ * it is unset, which turns the digest off.
+ */
+export const feedbackDigestRecipients = (env: Env = process.env): string[] =>
+  splitRecipients(env[DIGEST_TO_ENV_VAR]).filter((address) =>
+    LOOKS_LIKE_EMAIL.test(address),
+  );
 
 /**
  * Where the Feedback button sits: FEEDBACK_POSITION, or bottom-right when it
