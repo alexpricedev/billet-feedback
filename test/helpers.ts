@@ -1,5 +1,6 @@
 import { SQL } from "bun";
 import { down, up } from "../src/migration";
+import { up as upDigest } from "../src/migration-digest";
 
 // resetSchema drops and recreates the table, so the tests refuse to run against
 // anything but a throwaway database. Put the URL in .env.test.
@@ -52,6 +53,7 @@ export const guarded = new Proxy(db, {
 export const resetSchema = async (): Promise<void> => {
   await down(db);
   await up(db);
+  await upDigest(db);
 };
 
 export const truncate = async (): Promise<void> => {

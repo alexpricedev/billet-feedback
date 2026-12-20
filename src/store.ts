@@ -12,7 +12,7 @@ import type {
 // bound values, and a string cast straight to ::jsonb is stored by Bun as a
 // jsonb *string* scalar, not the array or object inside it.
 
-type Row = {
+export type Row = {
   id: string | number | bigint;
   path: string;
   viewport_width: number;

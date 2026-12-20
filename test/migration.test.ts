@@ -26,6 +26,7 @@ describe("migration", () => {
       "feedback_item_pkey",
       "idx_feedback_item_created_at",
       "idx_feedback_item_path_status",
+      "idx_feedback_item_unnotified",
     ]);
   });
 

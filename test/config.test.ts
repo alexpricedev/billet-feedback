@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  feedbackDigestRecipients,
   feedbackEnabled,
   feedbackEnvProblem,
   feedbackPosition,
@@ -46,5 +47,32 @@ describe("FEEDBACK_POSITION", () => {
     expect(feedbackPosition({ FEEDBACK_POSITION: "middle" })).toBe(
       "bottom-right",
     );
+  });
+});
+
+describe("FEEDBACK_DIGEST_TO", () => {
+  test("is a comma-separated list, empty when unset", () => {
+    expect(feedbackDigestRecipients({})).toEqual([]);
+    expect(feedbackDigestRecipients({ FEEDBACK_DIGEST_TO: "" })).toEqual([]);
+    expect(
+      feedbackDigestRecipients({
+        FEEDBACK_DIGEST_TO: " a@example.test, b@example.test ,",
+      }),
+    ).toEqual(["a@example.test", "b@example.test"]);
+  });
+
+  test("anything that isn't an address is a boot error", () => {
+    expect(
+      feedbackEnvProblem({ FEEDBACK_DIGEST_TO: "a@example.test" }),
+    ).toBeNull();
+    for (const bad of [
+      "alex",
+      "a@example.test; b@example.test",
+      "Alex <a@example.test>",
+    ]) {
+      expect(feedbackEnvProblem({ FEEDBACK_DIGEST_TO: bad })).toContain(
+        "FEEDBACK_DIGEST_TO must be email addresses",
+      );
+    }
   });
 });
