@@ -61,6 +61,18 @@ describe("renderDigest", () => {
     expect(email.html).toContain(`href="${ADMIN_URL}?path=%2Fpricing"`);
   });
 
+  test("lists at most 50 items and counts the rest", () => {
+    const many = Array.from({ length: 60 }, (_, i) =>
+      item({ id: i + 1, comment: `Comment ${i + 1}` }),
+    );
+    const email = renderDigest(many, options);
+    expect(email.subject).toBe("60 new feedback items on Acme");
+    expect(email.text).toContain("#50 ");
+    expect(email.text).not.toContain("#51 ");
+    expect(email.text).toContain("…and 10 more in the admin list.");
+    expect(email.html).toContain("…and 10 more in the admin list.");
+  });
+
   test("says item, not items, for one", () => {
     expect(renderDigest([item()], options).subject).toBe(
       "1 new feedback item on Acme",
@@ -109,6 +121,7 @@ describe("digest runs", () => {
       sent: true,
       items: 2,
       recipients: 2,
+      failed: [],
     });
     expect(sent.map((e) => e.to)).toEqual([
       "alex@example.test",
@@ -194,12 +207,68 @@ describe("digest runs", () => {
       timeZone: "Europe/London",
     });
     expect("atBoot" in digest.job).toBe(false);
-    expect(digest.job.run).toBe(digest.run);
     const weekdays = setup({ schedule: "0 18 * * 1-5", timeZone: "UTC" });
     expect(weekdays.digest.job).toMatchObject({
       schedule: "0 18 * * 1-5",
       timeZone: "UTC",
     });
+  });
+
+  test("one refused address doesn't resend to the others every day", async () => {
+    const { digest, sent } = setup({
+      send: async (email) => {
+        if (email.to === "bea@example.test") throw new Error("bad address");
+        sent.push(email);
+      },
+    });
+    await add("Hello");
+
+    let jobError = "";
+    try {
+      await digest.job.run();
+    } catch (err) {
+      jobError = String(err);
+    }
+    // The job throws so Billet logs the refusal, but the items are sent.
+    expect(jobError).toContain("bea@example.test (bad address)");
+    expect(sent.map((e) => e.to)).toEqual(["alex@example.test"]);
+    expect(await digest.run()).toEqual({ sent: false, reason: "nothing_new" });
+  });
+
+  test("with nobody to send to, what arrives counts as sent", async () => {
+    await add("Before anyone was listed");
+    const nobody = setup({ recipients: () => [] });
+    expect(await nobody.digest.run()).toEqual({
+      sent: false,
+      reason: "no_recipients",
+    });
+    const { digest } = setup();
+    expect(await digest.run()).toEqual({ sent: false, reason: "nothing_new" });
+  });
+
+  test("a slow provider doesn't hold up an admin changing an item", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { digest } = setup({
+      recipients: () => ["alex@example.test"],
+      send: async () => {
+        await gate;
+      },
+    });
+    const pending = await add("Being sent");
+    const running = digest.run();
+    await Bun.sleep(100);
+
+    // Resolves while the send is still waiting, rather than blocking on it.
+    const resolved = await Promise.race([
+      setStatus(guarded, pending.id, "resolved"),
+      Bun.sleep(1000).then(() => "blocked"),
+    ]);
+    expect(resolved).toBe(true);
+    release();
+    expect(await running).toMatchObject({ sent: true, items: 1 });
   });
 
   test("two instances firing together send one email between them", async () => {

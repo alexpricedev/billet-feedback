@@ -6,11 +6,13 @@ import { type Row, toItem } from "./store";
 // The daily digest: one email to FEEDBACK_DIGEST_TO listing the feedback that
 // arrived since the last one. Nothing new, no email.
 //
-// Each item carries `notified_at` (migration-digest.ts). A run marks every
-// unsent item as sent and sends the email inside one transaction, so a send
-// that throws rolls the marks back and those items go in the next digest
-// instead of being lost. An advisory lock means that when every instance of a
-// multi-instance deploy fires at once, one of them sends and the rest skip.
+// Each item carries `notified_at` (migration-digest.ts). A run reads the
+// unsent items, sends, and only then marks them, all in one transaction: if
+// every send throws, nothing is marked and the items go in the next digest
+// instead of being lost. The read takes no row locks, so a slow provider never
+// holds up an admin resolving an item or an author editing one. An advisory
+// lock means that when every instance of a multi-instance deploy fires at
+// once, one of them sends and the rest skip.
 //
 // The package keeps no timer of its own. `job` is an entry for Billet's `JOBS`
 // list (`services/jobs.ts`), which schedules it, reports a failed run and
@@ -59,6 +61,9 @@ export const DEFAULT_DIGEST_TIME_ZONE = "Europe/London";
 /** How much of each comment the email shows. The admin list has the rest. */
 const COMMENT_PREVIEW = 280;
 
+/** How many items the email lists. It counts the rest and links to them. */
+export const DIGEST_MAX_LISTED = 50;
+
 // Any key works as long as nothing else in the app takes the same one.
 const LOCK_KEY = "billet-feedback:digest";
 
@@ -67,7 +72,13 @@ export type DigestResult =
       sent: false;
       reason: "disabled" | "no_recipients" | "busy" | "nothing_new";
     }
-  | { sent: true; items: number; recipients: number };
+  | {
+      sent: true;
+      items: number;
+      recipients: number;
+      /** Addresses the provider refused, when at least one other got it. */
+      failed: { address: string; error: string }[];
+    };
 
 const escapeHtml = (value: string): string =>
   value
@@ -117,9 +128,14 @@ export const renderDigest = (
   const count = items.length;
   const noun = count === 1 ? "feedback item" : "feedback items";
   const subject = oneLine(`${count} new ${noun} on ${options.appName}`);
-  const groups = byPath(items);
-  const pages = groups.length === 1 ? "1 page" : `${groups.length} pages`;
+  const pageCount = new Set(items.map((item) => item.path)).size;
+  const pages = pageCount === 1 ? "1 page" : `${pageCount} pages`;
   const intro = `${count} new ${noun} on ${pages} since the last digest.`;
+  // A long backlog lists the oldest and counts the rest, so the email stays
+  // well under any provider's size limit.
+  const groups = byPath(items.slice(0, DIGEST_MAX_LISTED));
+  const more = count - Math.min(count, DIGEST_MAX_LISTED);
+  const moreLine = more > 0 ? `…and ${more} more in the admin list.` : "";
 
   const text = [
     intro,
@@ -133,6 +149,7 @@ export const renderDigest = (
       `  ${pathUrl(options.adminUrl, path)}`,
       "",
     ]),
+    ...(moreLine ? [moreLine, ""] : []),
     `All feedback: ${options.adminUrl}`,
   ].join("\n");
 
@@ -155,7 +172,7 @@ ${group
 </ul>`,
   )
   .join("\n")}
-<p style="margin-top:24px"><a href="${escapeHtml(options.adminUrl)}">Open all feedback</a></p>
+${moreLine ? `<p style="margin-top:24px">${escapeHtml(moreLine)}</p>\n` : ""}<p style="margin-top:24px"><a href="${escapeHtml(options.adminUrl)}">Open all feedback</a></p>
 </body></html>`;
 
   return { subject, html, text };
@@ -174,7 +191,6 @@ export const createDigest = (config: DigestConfig) => {
   const run = async (): Promise<DigestResult> => {
     if (!enabled()) return { sent: false, reason: "disabled" };
     const to = recipients();
-    if (to.length === 0) return { sent: false, reason: "no_recipients" };
 
     return db.begin(async (tx): Promise<DigestResult> => {
       const [lock] = (await tx`
@@ -182,27 +198,65 @@ export const createDigest = (config: DigestConfig) => {
       `) as { locked: boolean }[];
       if (!lock?.locked) return { sent: false, reason: "busy" };
 
-      // Closed items are marked too, but left out of the email: by the time
-      // it goes out someone has already dealt with them.
+      if (to.length === 0) {
+        // Nobody to tell. Count what arrived as sent anyway, so setting
+        // FEEDBACK_DIGEST_TO later starts from that day rather than mailing
+        // everything since the migration.
+        await tx`UPDATE feedback_item SET notified_at = now() WHERE notified_at IS NULL`;
+        return { sent: false, reason: "no_recipients" };
+      }
+
       const rows = (await tx`
-        UPDATE feedback_item SET notified_at = now()
-        WHERE notified_at IS NULL
-        RETURNING *
+        SELECT * FROM feedback_item WHERE notified_at IS NULL ORDER BY id
       `) as Row[];
+      if (rows.length === 0) return { sent: false, reason: "nothing_new" };
+
+      // Closed items are marked too, but left out of the email: by the time
+      // it goes out someone has already dealt with them. Only the rows read
+      // here are marked; one that arrives during the send goes next time.
+      const markSent = async () => {
+        const ids = `{${rows.map((row) => String(row.id)).join(",")}}`;
+        await tx`
+          UPDATE feedback_item SET notified_at = now()
+          WHERE id = ANY(${ids}::bigint[])
+        `;
+      };
       const items = rows
         .map((row) => toItem(row))
-        .filter((item) => item.status === "open")
-        .sort((a, b) => a.id - b.id);
-      if (items.length === 0) return { sent: false, reason: "nothing_new" };
+        .filter((item) => item.status === "open");
+      if (items.length === 0) {
+        await markSent();
+        return { sent: false, reason: "nothing_new" };
+      }
 
       const email = renderDigest(items, {
         appName: read(config.appName),
         adminUrl: read(config.adminUrl),
       });
+      const failed: { address: string; error: string }[] = [];
+      let lastError: unknown;
       for (const address of to) {
-        await config.send({ to: address, ...email });
+        try {
+          await config.send({ to: address, ...email });
+        } catch (err) {
+          lastError = err;
+          failed.push({
+            address,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
       }
-      return { sent: true, items: items.length, recipients: to.length };
+      // Every send failed: throw, roll back, and try again next time. If
+      // anyone got it, the items are sent; resending would only duplicate
+      // them for those who did, every day an address stays broken.
+      if (failed.length === to.length) throw lastError;
+      await markSent();
+      return {
+        sent: true,
+        items: items.length,
+        recipients: to.length - failed.length,
+        failed,
+      };
     });
   };
 
@@ -214,7 +268,19 @@ export const createDigest = (config: DigestConfig) => {
     name: "feedback digest",
     schedule: config.schedule ?? DEFAULT_DIGEST_SCHEDULE,
     timeZone: config.timeZone ?? DEFAULT_DIGEST_TIME_ZONE,
-    run,
+    // A partial failure still throws here, after the marks are committed, so
+    // Billet's job runner logs which addresses the provider refused.
+    run: async () => {
+      const result = await run();
+      if (result.sent && result.failed.length > 0) {
+        throw new Error(
+          `digest sent to ${result.recipients}, refused for ${result.failed
+            .map((f) => `${f.address} (${f.error})`)
+            .join(", ")}`,
+        );
+      }
+      return result;
+    },
   };
 
   return { run, job };

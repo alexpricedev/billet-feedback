@@ -13,6 +13,7 @@ export {
   createDigest,
   DEFAULT_DIGEST_SCHEDULE,
   DEFAULT_DIGEST_TIME_ZONE,
+  DIGEST_MAX_LISTED,
   type DigestConfig,
   type DigestEmail,
   type DigestJob,

@@ -407,7 +407,7 @@ Once a day, at 17:00 UK time by default, the app emails a list of the feedback t
 
 This step needs **Billet 7.5.0 or later**, for `EmailService.send` and the `JOBS` list in `src/server/services/jobs.ts`. Steps 1 to 7 don't, so on an older core leave the digest out until you update.
 
-**Add the migration.** It adds a `notified_at` column to `feedback_item`, and marks every existing item as sent so the first digest isn't the whole backlog. Number it after the one from step 1:
+**Add the migration.** It adds a `notified_at` column to `feedback_item`, and marks every existing item as sent so the first digest isn't the whole backlog. Number it after the one from step 1. A container still running the old version when it runs can fail feedback requests with "cached plan must not change result type" until that container is replaced: a few seconds in a normal rolling deploy.
 
 ```ts
 // src/server/database/migrations/011_feedback_digest.ts
@@ -449,11 +449,13 @@ FEEDBACK_DIGEST_TO=alex@example.com,sam@example.com
 
 How it behaves:
 
-- **Nothing is lost, and nothing is sent twice.** Items are marked as sent in the same transaction that sends the email. If the send throws, the marks roll back and those items go in the next digest; core's job runner logs the failure. A day the app was down is covered too: the next digest picks up everything not yet sent.
+- **Nothing is lost.** Items are marked as sent only after the email has gone, in the same transaction. If every send throws, nothing is marked and those items go in the next digest; core's job runner logs the failure. A day the app was down is covered too: the next digest picks up everything not yet sent. Reading the items takes no row locks, so a slow provider never holds up an admin resolving an item or an author editing one.
 - **One email per deploy, not per instance.** Each instance runs the job, but a Postgres advisory lock lets only one of them send. The rest skip.
 - **Not at boot.** The entry has no `atBoot`, so a deploy never sends one.
 - **Only open items.** An item resolved or marked won't fix before the digest goes out is left out, and isn't sent later either. An item edited after its digest isn't sent again.
-- **One email per address.** If the provider takes the first address and refuses the second, the whole run rolls back and the first person gets those items again next time.
+- **No backlog while nobody is listed.** While `FEEDBACK_DIGEST_TO` is empty, each run counts new items as sent, so setting it later starts from that day rather than mailing everything since the migration.
+- **Long lists are cut short.** The email lists the oldest 50 items and counts the rest, with a link to the admin list.
+- **One email per address, and one bad address doesn't spam the rest.** If at least one address gets the email, the items count as sent and the job throws afterwards so core logs which addresses were refused. Only a run where every send failed is tried again.
 
 To change the time, pass `schedule` (a cron expression) and `timeZone` (an IANA zone) to `createDigest`. To send one now, for example to check the wiring on staging, call `feedbackDigest.run()`. It resolves to what happened: `{ sent: true, items, recipients }`, or `{ sent: false, reason }` with `disabled`, `no_recipients`, `busy` or `nothing_new`.
 

@@ -10,7 +10,7 @@ Added
   - `createDigest` builds it, and its `job` is an entry for core's `JOBS`: 17:00 Europe/London by default, never at boot.
   - `FEEDBACK_DIGEST_TO` names who gets it, comma-separated. `feedbackEnvProblem` refuses anything that isn't an address. Unset means no digest.
   - A second migration, `@alexpricedev/billet-feedback/migration-digest`, adds `feedback_item.notified_at` and marks existing items as sent.
-  - Items are marked and sent in one transaction, so a failed send leaves them for the next digest, and an advisory lock means only one instance of a multi-instance deploy sends.
+  - Items are marked only after the email has gone, so a failed send leaves them for the next digest, and one refused address never makes the others get duplicates. An advisory lock means only one instance of a multi-instance deploy sends. The email lists at most 50 items.
 
 ## [0.1.0]
 
