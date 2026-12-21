@@ -6,6 +6,7 @@ import {
   type FeedbackItem,
   type FeedbackStatus,
   initialsOf,
+  itemLink,
   PATHS,
   STATUS_LABELS,
   type ThreadEntry,
@@ -471,7 +472,7 @@ const Opened = (props: {
             label="Copy as GitHub ticket"
             text={github}
           />
-          <a className="btn btn-sm" href={item.path}>
+          <a className="btn btn-sm" href={itemLink(item.path, item.id)}>
             Open on the page
           </a>
         </div>

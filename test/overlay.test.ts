@@ -1174,6 +1174,9 @@ describe("the overlay: threads, Open and Done", () => {
   let canChange: boolean;
   // A closed item someone has since replied on, unseen.
   let replyOnDone: boolean;
+  // More closed pins: one on this page, and three more on /contact.
+  let moreDone: boolean;
+  let threadGets: string[];
 
   const alexReply = {
     id: 50,
@@ -1190,6 +1193,8 @@ describe("the overlay: threads, Open and Done", () => {
     threadStatus = "open";
     canChange = true;
     replyOnDone = false;
+    moreDone = false;
+    threadGets = [];
     globalThis.fetch = mock(
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
@@ -1250,6 +1255,21 @@ describe("the overlay: threads, Open and Done", () => {
                     }
                   : {}),
               }),
+              ...(moreDone
+                ? [
+                    item({
+                      id: 5,
+                      path: "/pricing",
+                      selector: "#hero",
+                      textSnippet: "Welcome",
+                      comment: "Bigger heading.",
+                      status: "resolved",
+                    }),
+                    ...[6, 7, 8].map((id) =>
+                      item({ id, path: "/contact", status: "resolved" }),
+                    ),
+                  ]
+                : []),
             ],
             seenAt: "2026-11-01T00:00:00.000Z",
           });
@@ -1268,6 +1288,7 @@ describe("the overlay: threads, Open and Done", () => {
           canChangeStatus: canChange,
         });
         if (url.startsWith(PATHS.thread) && method === "GET") {
+          threadGets.push(url);
           return Response.json(threadOf());
         }
         const body = init?.body ? JSON.parse(String(init.body)) : null;
@@ -1311,9 +1332,10 @@ describe("the overlay: threads, Open and Done", () => {
 
   test("the banner counts each item once, by what last happened to it", async () => {
     replyOnDone = true;
-    const { text } = await opened();
+    const { overlay, text } = await opened();
     // #3 was closed since; #1 and the already-closed #4 have new replies.
     expect(text()).toContain("Since your last visit: 1 done, 2 new replies.");
+    overlay.destroy();
   });
 
   test("the banner, the tabs and what each item's line says", async () => {
@@ -1328,11 +1350,121 @@ describe("the overlay: threads, Open and Done", () => {
     expect(buttonNamed("Done 2 · 1 new")?.getAttribute("aria-selected")).toBe(
       "true",
     );
-    expect(text()).toContain("New since your last visit");
+    // Nothing closed on /pricing; the general notes' group has the new
+    // one, so it starts open; /contact's starts folded.
+    expect(text()).toContain("Nothing closed on this page yet.");
+    expect(text()).toContain("Other pages");
     expect(row(3).textContent).toContain("Resolved by Alex today");
-    expect(row(3).textContent).toContain("general");
-    expect(row(4).textContent).toContain("on /contact");
-    expect(text()).toContain("Earlier");
+    expect(row(3).getAttribute("aria-label")).toContain(
+      "Open the conversation.",
+    );
+    expect(row(4)).toBeNull();
+    const contact = Array.from(
+      overlay.root.querySelectorAll<HTMLButtonElement>(".bf-group"),
+    ).find((b) => b.textContent?.includes("/contact"));
+    expect(contact?.getAttribute("aria-expanded")).toBe("false");
+    contact?.click();
+    // A pin on another page takes you there.
+    expect(row(4).getAttribute("aria-label")).toContain(
+      "Go to /contact to see it.",
+    );
+    expect(row(4).querySelector(".bf-go")).not.toBeNull();
+    overlay.destroy();
+  });
+
+  test("Done: this page's closed pins first, with drawings; long groups fold", async () => {
+    moreDone = true;
+    const { overlay, buttonNamed, row } = await opened();
+    buttonNamed("Done 6 · 1 new")?.click();
+    // #5 is on this page: it opens in place, with its drawings on the page.
+    expect(row(5).getAttribute("aria-label")).toContain(
+      "Open the conversation.",
+    );
+    row(5).click();
+    expect(overlay.state.mode).toBe("thread");
+    const drawn = overlay.root.querySelector(".bf-item-focused");
+    expect(drawn?.querySelectorAll("line, rect, text").length).toBeGreaterThan(
+      1,
+    );
+    buttonNamed("Back")?.click();
+
+    const contact = Array.from(
+      overlay.root.querySelectorAll<HTMLButtonElement>(".bf-group"),
+    ).find((b) => b.textContent?.includes("/contact"));
+    expect(contact?.textContent).toContain("4");
+    contact?.click();
+    expect(row(4)).not.toBeNull();
+    expect(row(6)).not.toBeNull();
+    expect(row(7)).toBeNull();
+    buttonNamed("+ 2 more on /contact")?.click();
+    expect(row(8)).not.toBeNull();
+    overlay.destroy();
+  });
+
+  test("going to another page for an item doesn't count as having seen everything", async () => {
+    const { overlay, row } = await opened();
+    const assign = mock((_url: string) => {});
+    const realAssign = window.location.assign;
+    Object.defineProperty(window.location, "assign", {
+      value: assign,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      (
+        Array.from(overlay.root.querySelectorAll("button")).find((b) =>
+          b.textContent?.startsWith("Done"),
+        ) as HTMLButtonElement
+      ).click();
+      (
+        Array.from(
+          overlay.root.querySelectorAll<HTMLButtonElement>(".bf-group"),
+        ).find((b) => b.textContent?.includes("/contact")) as HTMLButtonElement
+      ).click();
+      row(4).click();
+      expect(assign).toHaveBeenCalledWith("/contact#feedback-4");
+      window.dispatchEvent(new Event("pagehide"));
+      expect(posted.some((p) => p.url === PATHS.seen)).toBe(false);
+    } finally {
+      Object.defineProperty(window.location, "assign", {
+        value: realAssign,
+        configurable: true,
+        writable: true,
+      });
+      overlay.destroy();
+    }
+  });
+
+  test("a link followed while writing a comment doesn't take the panel over", async () => {
+    const { overlay } = await opened();
+    const box = overlay.root.querySelector(
+      "#bf-comment",
+    ) as HTMLTextAreaElement;
+    box.value = "Half a thought";
+    box.dispatchEvent(new Event("input"));
+    window.location.hash = "#feedback-4";
+    window.dispatchEvent(new Event("hashchange"));
+    await settle();
+    expect(overlay.state.mode).toBe("browsing");
+    expect(box.isConnected && box.value).toBe("Half a thought");
+    window.location.hash = "";
+    overlay.destroy();
+  });
+
+  test("arriving with #feedback-4 opens that item's conversation", async () => {
+    page(`<main><h1 id="hero">Welcome</h1></main>`);
+    window.location.hash = "#feedback-4";
+    const overlay = mountOverlay({ path: "/contact" });
+    await Bun.sleep(20);
+    expect(overlay.state.mode).toBe("thread");
+    expect(threadGets.some((u) => u.endsWith("id=4"))).toBe(true);
+    // Back takes the hash off, so a reload doesn't open it again.
+    (
+      Array.from(overlay.root.querySelectorAll("button")).find(
+        (b) => b.textContent === "Back",
+      ) as HTMLButtonElement
+    ).click();
+    expect(window.location.hash).toBe("");
     overlay.destroy();
   });
 

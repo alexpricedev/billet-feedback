@@ -7,7 +7,7 @@ import {
   waitingLine,
 } from "../src/admin";
 import { toAgentInstructions, toGitHubIssue } from "../src/format";
-import type { ThreadEntry } from "../src/shared";
+import { itemFromHash, itemLink, type ThreadEntry } from "../src/shared";
 import { generalItem, item } from "./fixtures";
 
 const hostile = item({
@@ -86,6 +86,16 @@ describe("FeedbackAdmin", () => {
     expect(html).toContain('data-feedback-copy="bf-copy-agent-12"');
     expect(html).toContain('data-feedback-copy="bf-copy-github-12"');
     expect(html).toContain("Pinned to <code>");
+    // "Open on the page" opens the item's conversation there.
+    expect(html).toContain('href="/pricing#feedback-12"');
+  });
+
+  test("item links: the page, then #feedback-<id>, and back again", () => {
+    expect(itemLink("/about", 42)).toBe("/about#feedback-42");
+    expect(itemFromHash("#feedback-42")).toBe(42);
+    expect(itemFromHash("#feedback-")).toBeNull();
+    expect(itemFromHash("#feedback-4x")).toBeNull();
+    expect(itemFromHash("#top")).toBeNull();
   });
 
   test("a closed item offers Reopen instead", () => {
