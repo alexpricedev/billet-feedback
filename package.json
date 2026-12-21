@@ -1,6 +1,6 @@
 {
   "name": "@alexpricedev/billet-feedback",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Staging-only page annotation for Billet apps: reviewers pin comments, arrows and boxes to live pages; admins copy them out as agent instructions or GitHub issues. Bun + Postgres.",
   "type": "module",
   "module": "src/index.ts",
