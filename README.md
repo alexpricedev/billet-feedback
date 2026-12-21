@@ -109,7 +109,11 @@ While you're adding or editing feedback, the page itself is frozen: its links, b
 
 In the panel:
 
-- **On this page** lists the page's pinned items; **General** lists the open general notes from every page. The **Feedback** button counts both.
+- Two tabs. **Open** lists the page's pinned items (**On this page**) and the open general notes from every page (**General**). **Done** lists the latest 50 items that have been resolved or marked won't fix, from every page. The **Feedback** button counts what's open.
+- **Since your last visit.** When something has happened since you last closed the panel (a reply, or an item marked done), a line at the top says so, and **Show me** opens the Done tab with the new ones first. The server remembers when you last looked, per signed-in user or per guest session.
+- **Every item is a conversation.** Click an item to open its thread: the comment, then every reply and status change, oldest first. Anyone who can see the panel can reply; guests give their name the first time.
+  - The item's author and admins also see **Looks good, it's done** (marks it resolved, after a "Mark this done?" check if nobody has said it's fixed yet), and on a closed item **Reopen with this reply**. **Back** returns to the list where you left it.
+  - Replies can't be edited or deleted.
 - Every open pinned item on the page has a numbered pin. Click a number, or the item in the list, to see that item's drawings. Only the selected item's drawings are shown, so a busy page stays readable.
 - Items you wrote have **Edit** and **Delete** buttons while they are still open. **Edit** reopens the item with its comment and drawings (a general note, just its comment); press **Save changes** when you're done. **Delete** asks twice.
 - An item whose element has gone from the page is marked "Element no longer found", with a grey pin at its last known position.
@@ -135,7 +139,8 @@ In the panel:
   - Opening the panel is the only thing that creates a guest session. Ordinary page views never do.
 - **Authors can change their own feedback** while it is still open: edit the comment, move, add or delete drawings, or delete the item.
   - Signed-in authors are matched by user id. Guests are matched by their session, of which only a sha256 hash is stored, so they can edit from the same browser until the session ends.
-  - Once an admin resolves it or marks it won't fix, it is locked. Admins only ever change status, never the text.
+  - Once an admin resolves it or marks it won't fix, it is locked. Admins only ever change status and reply, never the text.
+- **Threads.** Replies and status changes are rows in `feedback_entry`, under their item, each with its author. Changing status writes an entry too, so a thread is the item's whole history. A reply and a status change sent together land in one statement, so neither can happen without the other.
   - Edited items say so, in the panel, the admin list and both copy formats.
 - **What protects the writes.** A new item's POST checks, in order:
   1. the fork's rate limit
@@ -197,7 +202,18 @@ export { down, up } from "@alexpricedev/billet-feedback/migration-general";
 
 The second adds general notes: feedback that isn't about one spot on the page. It adds `feedback_item.kind` and lets a general note leave the element columns empty. Its `down` deletes every general note, because those columns can't be required again while any exist.
 
-**Upgrading from 0.2.x:** add only the general-notes migration, numbered after your last one; the package won't run without it. A container still running the old version when it runs can fail feedback requests with "cached plan must not change result type" until that container is replaced: a few seconds in a normal rolling deploy.
+Then the third, for threads. It doesn't depend on the digest's migration (step 8), so number it after your last one, whichever that is:
+
+```ts
+// src/server/database/migrations/013_feedback_threads.ts
+export { down, up } from "@alexpricedev/billet-feedback/migration-threads";
+```
+
+It adds `feedback_entry` (replies and status changes), `feedback_seen` (when each person last looked at the panel), and `closed_at`, `last_activity_at` and `admin_seen_at` on `feedback_item`. Its `down` drops all three, with every reply.
+
+**Upgrading from 0.3.x:** add only the threads migration, numbered after your last one; the package won't run without it.
+
+**Upgrading from 0.2.x:** add the general-notes migration and then the threads one, numbered after your last one; the package won't run without it. A container still running the old version when it runs can fail feedback requests with "cached plan must not change result type" until that container is replaced: a few seconds in a normal rolling deploy.
 
 `feedback_item.user_id` is your user id stored as text, with no foreign key. That lets the migration run on any fork, and dropping the table can't touch account data. A signed-in author's label (their email, below) is copied onto the row when they post.
 
@@ -479,21 +495,39 @@ To change the time, pass `schedule` (a cron expression) and `timeZone` (an IANA 
 
 ## Getting feedback out
 
-`/admin/feedback` lists items newest first, with only open ones showing by default. You can filter it by page and by status (open, resolved, won't fix). Each row has:
+`/admin/feedback` is an inbox: the list on the left, the opened item on the right.
 
-- **Copy as agent instructions.** A compact block containing:
+- **The list** is ordered by latest activity, so an item someone has just replied on comes back to the top. Each row says who it's waiting on ("Waiting on Sam", "Sam replied", "Reopened by Sam"), with a blue dot for anything you haven't opened since its last update.
+- **Filter** with the chips: **Open**, **New replies** (open items with something from a reviewer you haven't seen), **Pins**, **General** and **Done**. **Search** looks through comments, replies, page paths and names. A digest email's page link opens the inbox narrowed to that page, with a chip to drop it.
+- **The opened item** shows the page and element it's pinned to, then the thread, then a reply box with:
+  - **Reply**, and **Reply and resolve**
+  - **Resolve** and **Won't fix**, which also send anything typed in the box; on a closed item, **Reopen**
+  - **Copy for agent**, **Copy as GitHub issue** and **Open on the page**
+- **Several at once.** Tick rows to **Resolve ticked**, or to **Copy as one agent brief**: the ticked items' agent text, one after another, for one coding session.
+- **Keys:** **J** and **K** move between items, **R** resolves, **W** marks won't fix, **C** copies for an agent, **X** ticks, **/** searches.
+
+Everything works as plain links and form posts; the overlay bundle, already on the page for the copy buttons, adds the keys, the ticking and replying without a reload. Resolving moves on to the next item.
+
+The copy formats:
+
+- **Copy for agent.** A compact block containing:
   - the page path and viewport width
   - the selector
   - the element's text
   - where the pin sits and what was drawn
   - the author
-  - the comment, fenced as quoted user feedback
-- **Copy as GitHub ticket.** A markdown issue body with a title line, how to find the element, the comment and the author. You paste it into GitHub yourself.
-- **Mark resolved** or **Mark won't fix.** A plain form post. You come back to the same filter with a flash message.
-
-When the list is filtered to one page, **Copy all open as agent instructions** copies every open item on that page as a single block.
+  - the comment, then the conversation, every reply fenced as quoted user feedback
+- **Copy as GitHub issue.** A markdown issue body with a title line, how to find the element, the comment, the conversation and the author. You paste it into GitHub yourself.
 
 Copying uses the clipboard API, which browsers only allow on HTTPS (or `localhost`). Over plain HTTP, or when the browser refuses, the text is shown and selected so you can copy it yourself.
+
+The routes the admin uses:
+
+| Route | What it does |
+|---|---|
+| `GET /admin/feedback` | The inbox. `?view=open\|replies\|pins\|general\|done`, `?q=` to search, `?path=` for one page, `?id=` to open an item. |
+| `POST /admin/feedback/thread` | Reply and/or change status: `id`, `body`, `action` (`reply`, `reply_resolve`, `resolved`, `wont_fix`, `open`). Answers the thread as JSON to `Accept: application/json`, otherwise redirects back. |
+| `POST /admin/feedback/status` | Set a status on one item, or several (`id` repeated). |
 
 ## Config
 
@@ -527,7 +561,7 @@ The digest (`createDigest`, [step 8](#8-email-a-daily-digest-optional)) takes it
 
 ## Not in v1
 
-Screenshots, replies on an item, notifications other than the daily digest, and creating tickets automatically. On phones the panel works as a bottom sheet, but drawing with touch hasn't been tested. A later version may add a small separate service that creates GitHub issues from the agent and ticket formats, keeping the token off the Billet app.
+Screenshots, editing or deleting a reply, notifications other than the daily digest, and creating tickets automatically. On phones the panel works as a bottom sheet, but drawing with touch hasn't been tested. A later version may add a small separate service that creates GitHub issues from the agent and ticket formats, keeping the token off the Billet app.
 
 Pins and shapes are placed in document coordinates, so on an element with `position: fixed` they drift when the page scrolls.
 

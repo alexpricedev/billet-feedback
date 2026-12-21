@@ -12,8 +12,26 @@ Added
   - The admin list, the copy formats and the daily digest all mark general notes as such.
   - A new migration, `@alexpricedev/billet-feedback/migration-general`, adds `feedback_item.kind` and lets a general note leave the element columns empty. Required: existing installs add it as their next migration.
 
+- Threads: every item is a conversation, like comments in a shared doc.
+  - In the panel, click an item to open its thread and reply. The author and admins can mark it done (**Looks good, it's done**, with a check first if nobody has said it's fixed) or reopen it with a reply.
+  - The panel has **Open** and **Done** tabs. **Done** shows the latest 50 closed items, and a "Since your last visit" line points at what's been done or answered since you last closed the panel. The server keeps when each person last looked.
+  - `GET` and `POST /feedback/api/thread`, and `POST /feedback/api/seen`.
+- The admin list becomes an inbox: the list ordered by latest activity on the left, the opened item with its thread and a reply box on the right.
+  - Chips for Open, New replies, Pins, General and Done; a search over comments, replies, pages and names; an unread dot per item.
+  - Reply, reply and resolve, resolve, won't fix and reopen from one form, at `POST /admin/feedback/thread`. Resolving moves on to the next item.
+  - Tick several to resolve them together or to copy them as one agent brief. Keys: J and K to move, R, W, C, X and /.
+- The daily digest lists replies, reopened items and items reviewers marked done, under "Replies and reopened", linking to each item. A day with only those still sends.
+- The agent and GitHub copy formats include the conversation, every reply fenced as quoted feedback.
+- A new migration, `@alexpricedev/billet-feedback/migration-threads`, adds `feedback_entry`, `feedback_seen`, and `closed_at`, `last_activity_at` and `admin_seen_at` on `feedback_item`. Required: existing installs add it as their next migration.
+
 Changed
 
+- `AdminPageProps` is reshaped for the inbox: `rows`, `view`, `q`, `path`, `counts`, `opened` and `tokens`, in place of `items`, `paths`, `filter`, `pageCopy` and `statusCsrfToken`. A fork that only spreads the props into `FeedbackAdmin` needs no change. `AdminItem` gives way to `AdminRow` and `AdminOpened`.
+- The admin list's page and status filters, and "Copy all open as agent instructions", give way to the chips, search and ticking. Old `?status=` and `?path=` links still work.
+- `POST /admin/feedback/status` takes several `id`s.
+- `GET /feedback/api/items` also answers `done` and `seenAt`; items carry `closedAt`, `lastActivityAt` and a `thread` summary.
+- A status change by an admin is recorded in the item's thread.
+- `DigestResult` gains `updates`.
 - `FeedbackItem` is now `PinItem | GeneralItem`, told apart by `kind`; only a pin has `selector`, `anchorX`, `shapes` and the rest. `NewFeedback` is split the same way, and a body with no `kind` is still a pin.
 - `GET /feedback/api/items` answers `{ items, notes }`: the page's open pins, and the open general notes from every page.
 
