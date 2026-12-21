@@ -10,7 +10,7 @@ import { down, up } from "../src/migration";
 import { up as upDigest } from "../src/migration-digest";
 import { up as upGeneral } from "../src/migration-general";
 import { down as downThreads, up as upThreads } from "../src/migration-threads";
-import { insertItem, setStatus } from "../src/store";
+import { addToThread, insertItem, setStatus } from "../src/store";
 import { generalItem, item, newFeedback } from "./fixtures";
 import { guarded, resetSchema, truncate } from "./helpers";
 
@@ -134,6 +134,7 @@ describe("digest runs", () => {
     expect(await digest.run()).toEqual({
       sent: true,
       items: 2,
+      updates: 0,
       recipients: 2,
       failed: [],
     });
@@ -306,6 +307,77 @@ describe("digest runs", () => {
     release();
     expect(await firstRun).toMatchObject({ sent: true, items: 1 });
     expect(second.sent).toEqual([]);
+  });
+});
+
+describe("digest: replies and reopened", () => {
+  beforeAll(resetSchema);
+  beforeEach(truncate);
+
+  const sam = { guestName: "Sam", sessionHash: "h", admin: false };
+  const team = { userId: "u1", userLabel: "Alex", admin: true };
+
+  test("lists what reviewers said on earlier items, once", async () => {
+    const { digest, sent } = setup();
+    await add("Heading wraps");
+    await add("Logo is blurry");
+    await digest.run();
+    sent.length = 0;
+
+    await addToThread(guarded, 1, sam, { body: "Any news?" });
+    await addToThread(guarded, 2, team, { status: "resolved" });
+    await addToThread(guarded, 2, sam, {
+      body: "Still <b>blurry</b>",
+      status: "open",
+    });
+
+    expect(await digest.run()).toMatchObject({
+      sent: true,
+      items: 0,
+      updates: 3,
+    });
+    const email = sent[0];
+    expect(email?.subject).toBe("3 updates to feedback on Acme");
+    expect(email?.text).toContain("Replies and reopened");
+    expect(email?.text).toContain("#1 on /pricing: Heading wraps");
+    expect(email?.text).toContain("Sam (not signed in) replied: Any news?");
+    expect(email?.text).toContain("Sam (not signed in) reopened it");
+    expect(email?.text).toContain(`${ADMIN_URL}?id=2`);
+    // The team's own change isn't news to the team.
+    expect(email?.text).not.toContain("marked it done");
+    expect(email?.html).toContain("Still &lt;b&gt;blurry&lt;/b&gt;");
+    expect(email?.html).not.toContain("<b>blurry");
+
+    sent.length = 0;
+    expect(await digest.run()).toEqual({ sent: false, reason: "nothing_new" });
+  });
+
+  test("leaves out what the team has answered, and follow-ups on new items", async () => {
+    const { digest, sent } = setup();
+    await add("Old");
+    await digest.run();
+    sent.length = 0;
+
+    await addToThread(guarded, 1, sam, { body: "Hello?" });
+    await addToThread(guarded, 1, team, { body: "Hi Sam" });
+    await add("New");
+    await addToThread(guarded, 2, sam, { body: "And another thing" });
+
+    expect(await digest.run()).toMatchObject({ items: 1, updates: 0 });
+    expect(sent[0]?.subject).toBe("1 new feedback item on Acme");
+    expect(sent[0]?.text).not.toContain("Replies and reopened");
+  });
+
+  test("new items and updates together", async () => {
+    const { digest, sent } = setup();
+    await add("Old");
+    await digest.run();
+    sent.length = 0;
+    await addToThread(guarded, 1, sam, { status: "resolved" });
+    await add("New");
+    await digest.run();
+    expect(sent[0]?.subject).toBe("1 new feedback item and 1 update on Acme");
+    expect(sent[0]?.text).toContain("Sam (not signed in) marked it done");
   });
 });
 

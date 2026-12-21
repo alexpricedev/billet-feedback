@@ -19,6 +19,7 @@ import {
   closedItems,
   deleteOwnItem,
   type EntryWriter,
+  entriesFor,
   hashSession,
   type InboxView,
   inboxCounts,
@@ -686,10 +687,15 @@ export const createFeedback = <R extends Request = Request>(
     const thread = openedId ? await threadFor(db, openedId) : null;
     if (thread) await markAdminSeen(db, thread.item.id);
 
+    // Each row's agent text carries its thread, for copying several at once.
+    const threads = await entriesFor(
+      db,
+      items.map((item) => item.id),
+    );
     const rows: AdminRow[] = items.map((item, i) => ({
       item,
       unread: !!found[i]?.unread && item.id !== thread?.item.id,
-      agent: toAgentInstructions(item),
+      agent: toAgentInstructions(item, threads.get(item.id) ?? []),
     }));
     const props: AdminPageProps = {
       rows,
@@ -701,8 +707,8 @@ export const createFeedback = <R extends Request = Request>(
         ? {
             item: thread.item,
             entries: thread.entries,
-            agent: toAgentInstructions(thread.item),
-            github: toGitHubIssue(thread.item),
+            agent: toAgentInstructions(thread.item, thread.entries),
+            github: toGitHubIssue(thread.item, thread.entries),
           }
         : null,
       tokens: {

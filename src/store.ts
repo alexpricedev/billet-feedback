@@ -608,3 +608,25 @@ export const inboxCounts = async (
   `) as { open: number; replies: number }[];
   return { open: Number(row?.open ?? 0), replies: Number(row?.replies ?? 0) };
 };
+
+/** Every item's thread entries, oldest first, for several items at once. */
+export const entriesFor = async (
+  db: SQL,
+  itemIds: number[],
+): Promise<Map<number, ThreadEntry[]>> => {
+  const found = new Map<number, ThreadEntry[]>();
+  if (itemIds.length === 0) return found;
+  const ids = itemIds.map((id) => String(Math.trunc(id))).join(",");
+  const rows = (await db`
+    SELECT * FROM feedback_entry
+    WHERE item_id = ANY(string_to_array(${ids}, ',')::bigint[])
+    ORDER BY item_id, id
+  `) as EntryRow[];
+  for (const row of rows) {
+    const id = Number(row.item_id);
+    const list = found.get(id) ?? [];
+    list.push(toEntry(row));
+    found.set(id, list);
+  }
+  return found;
+};
