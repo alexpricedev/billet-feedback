@@ -20,7 +20,7 @@ import {
   textSnippet,
 } from "../src/overlay/selector";
 import { PATHS } from "../src/shared";
-import { item } from "./fixtures";
+import { generalItem, item } from "./fixtures";
 
 const page = (html: string) => {
   // Test fixture markup only: the overlay itself never parses HTML.
@@ -390,7 +390,7 @@ describe("the overlay", () => {
     await settle();
 
     const add = Array.from(overlay.root.querySelectorAll("button")).find(
-      (b) => b.textContent === "Add feedback",
+      (b) => b.textContent === "Point at the page",
     ) as HTMLButtonElement;
     add.click();
     expect(overlay.state.mode).toBe("picking");
@@ -451,7 +451,7 @@ describe("the overlay", () => {
       Array.from(overlay.root.querySelectorAll("button")).find(
         (b) => b.textContent === name,
       ) as HTMLButtonElement;
-    buttonNamed("Add feedback").click();
+    buttonNamed("Point at the page").click();
     (document.querySelector("p.lede") as HTMLElement).dispatchEvent(
       new MouseEvent("click", { bubbles: true, cancelable: true }),
     );
@@ -501,7 +501,7 @@ describe("the overlay", () => {
       Array.from(overlay.root.querySelectorAll("button")).find(
         (b) => b.textContent === name,
       ) as HTMLButtonElement;
-    buttonNamed("Add feedback").click();
+    buttonNamed("Point at the page").click();
     (document.querySelector("p.lede") as HTMLElement).dispatchEvent(
       new MouseEvent("click", { bubbles: true, cancelable: true }),
     );
@@ -558,7 +558,7 @@ describe("the overlay", () => {
       Array.from(overlay.root.querySelectorAll("button")).find(
         (b) => b.textContent === name,
       ) as HTMLButtonElement | undefined;
-    buttonNamed("Add feedback")?.click();
+    buttonNamed("Point at the page")?.click();
     (document.querySelector("p.lede") as HTMLElement).dispatchEvent(
       new MouseEvent("click", { bubbles: true, cancelable: true }),
     );
@@ -679,7 +679,7 @@ describe("the overlay", () => {
       Array.from(overlay.root.querySelectorAll("button")).find(
         (b) => b.textContent === name,
       ) as HTMLButtonElement;
-    buttonNamed("Add feedback").click();
+    buttonNamed("Point at the page").click();
     (document.querySelector("p.lede") as HTMLElement).dispatchEvent(
       new MouseEvent("click", { bubbles: true, cancelable: true }),
     );
@@ -748,7 +748,7 @@ describe("the overlay", () => {
         (b) => b.textContent === name,
       ) as HTMLButtonElement | undefined;
     const pick = () => {
-      buttonNamed("Add feedback")?.click();
+      buttonNamed("Point at the page")?.click();
       (document.querySelector("p.lede") as HTMLElement).dispatchEvent(
         new MouseEvent("click", { bubbles: true, cancelable: true }),
       );
@@ -813,7 +813,7 @@ describe("the overlay", () => {
       Array.from(overlay.root.querySelectorAll("button")).find(
         (b) => b.textContent === name,
       ) as HTMLButtonElement;
-    buttonNamed("Add feedback").click();
+    buttonNamed("Point at the page").click();
     (document.querySelector("p.lede") as HTMLElement).dispatchEvent(
       new MouseEvent("click", { bubbles: true, cancelable: true }),
     );
@@ -907,13 +907,262 @@ describe("the overlay", () => {
     await settle();
     (
       Array.from(overlay.root.querySelectorAll("button")).find(
-        (b) => b.textContent === "Add feedback",
+        (b) => b.textContent === "Point at the page",
       ) as HTMLButtonElement
     ).click();
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     expect(overlay.state.mode).toBe("browsing");
     (document.getElementById("app-button") as HTMLButtonElement).click();
     expect(appClicks).toBe(1);
+    overlay.destroy();
+  });
+});
+
+describe("the overlay: general notes", () => {
+  const realFetch = globalThis.fetch;
+  let posted: { url: string; body: Record<string, unknown> }[];
+
+  beforeEach(() => {
+    posted = [];
+    globalThis.fetch = mock(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.startsWith(PATHS.session)) {
+          return Response.json({
+            user: { name: "sam@example.test" },
+            csrfToken: "tok",
+            editToken: "edit-tok",
+            captcha: null,
+          });
+        }
+        if (url.startsWith(PATHS.items) && (init?.method ?? "GET") === "GET") {
+          return Response.json({
+            items: [item({ id: 1, selector: "#hero", textSnippet: "Welcome" })],
+            notes: [
+              generalItem({
+                id: 2,
+                path: "/about",
+                comment: "Who signs off the copy?",
+                mine: true,
+              }),
+            ],
+          });
+        }
+        const body = JSON.parse(String(init?.body));
+        posted.push({ url, body });
+        if (url === PATHS.itemEdit) {
+          return Response.json({
+            item: generalItem({
+              id: body.id,
+              comment: body.comment,
+              editedAt: "2026-12-01T10:00:00.000Z",
+              mine: true,
+            }),
+          });
+        }
+        return Response.json(
+          {
+            item:
+              body.kind === "general"
+                ? generalItem({ id: 3, path: body.path, comment: body.comment })
+                : item({ id: 3, comment: body.comment }),
+          },
+          { status: 201 },
+        );
+      },
+    ) as unknown as typeof fetch;
+  });
+
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+  });
+
+  const settle = () => Bun.sleep(5);
+
+  const opened = async () => {
+    page(`<main><h1 id="hero">Welcome</h1><p class="lede">Pick me</p></main>`);
+    const overlay = mountOverlay({ path: "/pricing" });
+    overlay.open();
+    await settle();
+    const buttonNamed = (name: string) =>
+      Array.from(overlay.root.querySelectorAll("button")).find(
+        (b) => b.textContent === name,
+      ) as HTMLButtonElement | undefined;
+    const write = (text: string) => {
+      const box = overlay.root.querySelector(
+        "#bf-comment",
+      ) as HTMLTextAreaElement;
+      box.value = text;
+      box.dispatchEvent(new Event("input"));
+    };
+    const comment = () =>
+      (overlay.root.querySelector("#bf-comment") as HTMLTextAreaElement).value;
+    return { overlay, buttonNamed, write, comment };
+  };
+
+  test("opens onto a text box, and Send without pointing saves a general note", async () => {
+    const { overlay, buttonNamed, write } = await opened();
+    expect(overlay.state.mode).toBe("browsing");
+    expect(overlay.root.querySelector("#bf-comment")).not.toBeNull();
+    // This page's pins and every page's notes, counted together.
+    expect(overlay.root.querySelector(".bf-toggle")?.textContent).toBe(
+      "Feedback (2)",
+    );
+    expect(overlay.root.textContent).toContain("Who signs off the copy?");
+    expect(overlay.root.textContent).toContain("from /about");
+
+    write("Can we add an FAQ?\n\nBefore launch.");
+    buttonNamed("Send")?.click();
+    await settle();
+
+    expect(posted).toHaveLength(1);
+    expect(posted[0]?.body).toMatchObject({
+      kind: "general",
+      path: "/pricing",
+      comment: "Can we add an FAQ?\n\nBefore launch.",
+    });
+    expect(posted[0]?.body.selector).toBeUndefined();
+    expect(overlay.state.status).toBe("Thanks, your note was saved.");
+    expect(overlay.root.textContent).toContain("from /pricing");
+    expect(overlay.root.querySelector(".bf-toggle")?.textContent).toBe(
+      "Feedback (3)",
+    );
+    // No pin is drawn for a note.
+    expect(overlay.root.querySelectorAll(".bf-layer .bf-pin")).toHaveLength(1);
+    overlay.destroy();
+  });
+
+  test("pointing keeps what was written; Back and Remove keep it too", async () => {
+    const { overlay, buttonNamed, write, comment } = await opened();
+    write("This is too small");
+
+    buttonNamed("Point at the page")?.click();
+    expect(overlay.state.mode).toBe("picking");
+    buttonNamed("Back")?.click();
+    expect(overlay.state.mode).toBe("browsing");
+    expect(comment()).toBe("This is too small");
+
+    buttonNamed("Point at the page")?.click();
+    (document.querySelector("p.lede") as HTMLElement).dispatchEvent(
+      new MouseEvent("click", { bubbles: true, cancelable: true }),
+    );
+    expect(overlay.state.mode).toBe("composing");
+    expect(comment()).toBe("This is too small");
+    expect(overlay.root.textContent).toContain("Pinned to “Pick me”");
+
+    buttonNamed("Remove")?.click();
+    expect(overlay.state.mode).toBe("browsing");
+    expect(overlay.state.draft).toBeNull();
+    expect(comment()).toBe("This is too small");
+
+    buttonNamed("Point at the page")?.click();
+    (document.querySelector("p.lede") as HTMLElement).dispatchEvent(
+      new MouseEvent("click", { bubbles: true, cancelable: true }),
+    );
+    buttonNamed("Send feedback")?.click();
+    await settle();
+    expect(posted[0]?.body).toMatchObject({
+      kind: "pin",
+      comment: "This is too small",
+      textSnippet: "Pick me",
+    });
+    overlay.destroy();
+  });
+
+  test("a half-written note isn't thrown away without asking", async () => {
+    const { overlay, buttonNamed, write } = await opened();
+    write("Half a thought");
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+    expect(overlay.root.textContent).toContain("Discard your changes?");
+    buttonNamed("Keep editing")?.click();
+    expect(overlay.state.mode).toBe("browsing");
+
+    const leave = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(leave);
+    expect(leave.defaultPrevented).toBe(true);
+
+    (
+      overlay.root.querySelector(
+        'button[aria-label="Close feedback"]',
+      ) as HTMLButtonElement
+    ).click();
+    buttonNamed("Discard")?.click();
+    expect(overlay.state.mode).toBe("closed");
+    overlay.destroy();
+  });
+
+  test("your own note is edited in place, with no drawing tools", async () => {
+    const { overlay, buttonNamed, write } = await opened();
+    buttonNamed("Edit")?.click();
+    expect(overlay.state.mode).toBe("composing");
+    expect(overlay.root.textContent).toContain("Edit note");
+    expect(buttonNamed("Arrow")).toBeUndefined();
+    expect(buttonNamed("Remove")).toBeUndefined();
+
+    write("Who signs off the final copy?");
+    buttonNamed("Save changes")?.click();
+    await settle();
+    expect(posted[0]).toMatchObject({
+      url: PATHS.itemEdit,
+      body: {
+        action: "update",
+        id: 2,
+        comment: "Who signs off the final copy?",
+        shapes: [],
+        lastRect: null,
+      },
+    });
+    expect(overlay.state.mode).toBe("browsing");
+    expect(overlay.root.textContent).toContain("Who signs off the final copy?");
+    overlay.destroy();
+  });
+
+  test("editing an older note keeps the one being written", async () => {
+    const { overlay, buttonNamed, write, comment } = await opened();
+    write("A new question");
+
+    buttonNamed("Edit")?.click();
+    expect(comment()).toBe("Who signs off the copy?");
+    buttonNamed("Cancel")?.click();
+    // Cancelling the edit asks nothing and puts the new question back.
+    expect(overlay.root.textContent).not.toContain("Discard your changes?");
+    expect(overlay.state.mode).toBe("browsing");
+    expect(comment()).toBe("A new question");
+
+    buttonNamed("Edit")?.click();
+    write("Who signs off the final copy?");
+    buttonNamed("Save changes")?.click();
+    await settle();
+    expect(overlay.state.mode).toBe("browsing");
+    expect(comment()).toBe("A new question");
+
+    // Closing mid-edit would lose the held question, so it asks.
+    buttonNamed("Edit")?.click();
+    (
+      overlay.root.querySelector(
+        'button[aria-label="Close feedback"]',
+      ) as HTMLButtonElement
+    ).click();
+    expect(overlay.root.textContent).toContain("Discard your changes?");
+    overlay.destroy();
+  });
+
+  test("closing while pointing asks first, and the question can be answered", async () => {
+    const { overlay, buttonNamed, write } = await opened();
+    write("Too small");
+    buttonNamed("Point at the page")?.click();
+    expect(overlay.state.mode).toBe("picking");
+
+    (
+      overlay.root.querySelector(
+        'button[aria-label="Close feedback"]',
+      ) as HTMLButtonElement
+    ).click();
+    expect(overlay.root.textContent).toContain("Discard your changes?");
+    buttonNamed("Discard")?.click();
+    expect(overlay.state.mode).toBe("closed");
     overlay.destroy();
   });
 });

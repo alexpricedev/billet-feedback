@@ -1,4 +1,10 @@
-import { LIMITS, type NewFeedback, type Rect, type Shape } from "./shared";
+import {
+  LIMITS,
+  type NewFeedback,
+  type PinTarget,
+  type Rect,
+  type Shape,
+} from "./shared";
 
 // Everything in a POST body is untrusted: anyone who can reach staging while
 // the flag is on can send one. This turns a parsed JSON value into a
@@ -196,30 +202,51 @@ export const validateNewFeedback = (raw: unknown): ValidationResult => {
     errors.viewportWidth = "Expected a whole number of pixels.";
   }
 
-  const selector =
-    typeof b.selector === "string" ? cleanLine(b.selector) : null;
-  if (!selector || selector.length > LIMITS.selector) {
-    errors.selector = `Expected a CSS selector of at most ${LIMITS.selector} characters.`;
-  }
-
-  const textSnippet =
-    typeof b.textSnippet === "string"
-      ? cleanLine(b.textSnippet).slice(0, LIMITS.textSnippet)
-      : b.textSnippet === undefined
-        ? ""
+  // No kind is a pin, as every body was before general notes.
+  const kind =
+    b.kind === undefined || b.kind === "pin"
+      ? "pin"
+      : b.kind === "general"
+        ? "general"
         : null;
-  if (textSnippet === null) errors.textSnippet = "Expected text.";
+  if (kind === null) errors.kind = 'Expected "pin" or "general".';
 
-  const anchorX = fraction(b.anchorX);
-  const anchorY = fraction(b.anchorY);
-  if (anchorX === null || anchorY === null) {
-    errors.anchor = "Expected anchorX and anchorY between 0 and 1.";
+  // A general note points at nothing, so anything about an element is ignored.
+  let pin: PinTarget | null = null;
+  if (kind === "pin") {
+    const selector =
+      typeof b.selector === "string" ? cleanLine(b.selector) : null;
+    if (!selector || selector.length > LIMITS.selector) {
+      errors.selector = `Expected a CSS selector of at most ${LIMITS.selector} characters.`;
+    }
+
+    const textSnippet =
+      typeof b.textSnippet === "string"
+        ? cleanLine(b.textSnippet).slice(0, LIMITS.textSnippet)
+        : b.textSnippet === undefined
+          ? ""
+          : null;
+    if (textSnippet === null) errors.textSnippet = "Expected text.";
+
+    const anchorX = fraction(b.anchorX);
+    const anchorY = fraction(b.anchorY);
+    if (anchorX === null || anchorY === null) {
+      errors.anchor = "Expected anchorX and anchorY between 0 and 1.";
+    }
+
+    const shapes = readShapes(b.shapes, errors);
+
+    const lastRect = readRect(b.lastRect);
+    if (lastRect === null) errors.lastRect = "Expected the element's position.";
+    pin = {
+      selector: selector as string,
+      textSnippet: textSnippet as string,
+      anchorX: anchorX as number,
+      anchorY: anchorY as number,
+      shapes,
+      lastRect: lastRect as Rect,
+    };
   }
-
-  const shapes = readShapes(b.shapes, errors);
-
-  const lastRect = readRect(b.lastRect);
-  if (lastRect === null) errors.lastRect = "Expected the element's position.";
 
   const comment = readComment(b.comment, errors);
 
@@ -244,20 +271,17 @@ export const validateNewFeedback = (raw: unknown): ValidationResult => {
 
   if (Object.keys(errors).length > 0) return { ok: false, errors };
 
+  const base = {
+    path: path as string,
+    viewportWidth: viewportWidth as number,
+    comment,
+    guestName,
+    captcha,
+  };
   return {
     ok: true,
-    value: {
-      path: path as string,
-      viewportWidth: viewportWidth as number,
-      selector: selector as string,
-      textSnippet: textSnippet as string,
-      anchorX: anchorX as number,
-      anchorY: anchorY as number,
-      shapes,
-      lastRect: lastRect as Rect,
-      comment,
-      guestName,
-      captcha,
-    },
+    value: pin
+      ? { ...base, kind: "pin", ...pin }
+      : { ...base, kind: "general" },
   };
 };

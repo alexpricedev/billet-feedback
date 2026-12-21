@@ -13,6 +13,7 @@ import {
   isStatus,
   LIMITS,
   PATHS,
+  type PageItems,
   type SessionInfo,
 } from "./shared";
 import {
@@ -21,6 +22,7 @@ import {
   insertItem,
   listItems,
   type Owner,
+  openGeneralNotes,
   openItemsForPath,
   pathsWithFeedback,
   setStatus,
@@ -202,7 +204,12 @@ export const createFeedback = <R extends Request = Request>(
       return jsonError(400, "invalid_path", "Pass ?path= with the page path.");
     }
     const owner = ownerOf(await config.readSession(req));
-    return json({ items: await openItemsForPath(db, path, owner) });
+    const [items, notes] = await Promise.all([
+      openItemsForPath(db, path, owner),
+      openGeneralNotes(db, owner),
+    ]);
+    const body: PageItems = { items, notes };
+    return json(body);
   };
 
   const create = async (req: R): Promise<Response> => {

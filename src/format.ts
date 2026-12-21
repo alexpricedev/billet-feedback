@@ -49,8 +49,21 @@ const UNTRUSTED_NOTE =
 
 /** One item as a compact block an AI coding agent can act on. */
 export const toAgentInstructions = (item: FeedbackItem): string => {
+  const state = `${STATUS_LABELS[item.status].toLowerCase()}${item.editedAt ? ", edited by the author" : ""}`;
+  if (item.kind === "general") {
+    return [
+      `Feedback #${item.id}: a general note, written on ${item.path} (${state})`,
+      "It isn't about one spot on the page: the page is only where the reviewer was when they wrote it.",
+      `Author: ${authorLabel(item.author)}`,
+      "",
+      UNTRUSTED_NOTE,
+      "",
+      "Comment (quoted user feedback):",
+      fence(item.comment),
+    ].join("\n");
+  }
   const lines = [
-    `Feedback #${item.id} on ${item.path} (${STATUS_LABELS[item.status].toLowerCase()}${item.editedAt ? ", edited by the author" : ""})`,
+    `Feedback #${item.id} on ${item.path} (${state})`,
     `Viewport: ${item.viewportWidth}px wide`,
     `Author: ${authorLabel(item.author)}`,
     "",
@@ -91,16 +104,33 @@ export const pageToAgentInstructions = (
 
 /** A GitHub issue title. Built from trusted parts only, so it can't @mention anyone. */
 export const githubIssueTitle = (item: FeedbackItem): string =>
-  `Feedback #${item.id} on ${item.path}`;
+  item.kind === "general"
+    ? `Feedback #${item.id}: general note from ${item.path}`
+    : `Feedback #${item.id} on ${item.path}`;
 
 /** A markdown issue body. You paste it into GitHub yourself, so no token is needed. */
 export const toGitHubIssue = (item: FeedbackItem): string => {
+  const reporter = authorLabel(item.author).replace(/[@<>[\]`*_\\]/g, "");
+  const status = `${STATUS_LABELS[item.status]}${item.editedAt ? " (edited by the author)" : ""}`;
+  if (item.kind === "general") {
+    return [
+      `# ${githubIssueTitle(item)}`,
+      "",
+      `**Written on:** \`${item.path}\` (a general note, not about one spot on the page)`,
+      `**Reported by:** ${reporter}`,
+      `**Status:** ${status}`,
+      "",
+      "## Comment",
+      "",
+      fence(item.comment),
+    ].join("\n");
+  }
   const lines = [
     `# ${githubIssueTitle(item)}`,
     "",
     `**Page:** \`${item.path}\` at ${item.viewportWidth}px wide`,
-    `**Reported by:** ${authorLabel(item.author).replace(/[@<>[\]`*_\\]/g, "")}`,
-    `**Status:** ${STATUS_LABELS[item.status]}${item.editedAt ? " (edited by the author)" : ""}`,
+    `**Reported by:** ${reporter}`,
+    `**Status:** ${status}`,
     "",
     "## How to find the element",
     "",

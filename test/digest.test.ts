@@ -8,8 +8,9 @@ import {
 } from "../src/digest";
 import { down, up } from "../src/migration";
 import { up as upDigest } from "../src/migration-digest";
+import { up as upGeneral } from "../src/migration-general";
 import { insertItem, setStatus } from "../src/store";
-import { item, newFeedback } from "./fixtures";
+import { generalItem, item, newFeedback } from "./fixtures";
 import { guarded, resetSchema, truncate } from "./helpers";
 
 const ADMIN_URL = "https://staging.example.test/admin/feedback";
@@ -59,6 +60,18 @@ describe("renderDigest", () => {
     expect(email.text).toContain("#3 Sam (not signed in): Too big");
     expect(email.text).toContain(`${ADMIN_URL}?path=%2Fpricing`);
     expect(email.html).toContain(`href="${ADMIN_URL}?path=%2Fpricing"`);
+  });
+
+  test("files a general note under the page it was written on, marked as one", () => {
+    const email = renderDigest(
+      [generalItem({ id: 7, path: "/about", comment: "Add an FAQ" })],
+      options,
+    );
+    expect(email.text).toContain("/about (1)");
+    expect(email.text).toContain(
+      "#7 Sam (not signed in) (general note): Add an FAQ",
+    );
+    expect(email.html).toContain("(general note)");
   });
 
   test("lists at most 50 items and counts the rest", () => {
@@ -312,6 +325,8 @@ describe("digest migration", () => {
     try {
       await down(before);
       await up(before);
+      // insertItem writes `kind`, so that column has to be there already.
+      await upGeneral(before);
       await addOn(before, "Old");
       await upDigest(before);
     } finally {

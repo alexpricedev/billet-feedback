@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { LIMITS } from "../src/shared";
 import { readPath, validateNewFeedback } from "../src/validate";
-import { newFeedback } from "./fixtures";
+import { newFeedback, newGeneral } from "./fixtures";
 
 const errorsFor = (body: unknown) => {
   const result = validateNewFeedback(body);
@@ -14,8 +14,52 @@ describe("validateNewFeedback", () => {
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.value.guestName).toBe("Sam");
-      expect(result.value.shapes).toHaveLength(3);
+      expect(result.value.kind).toBe("pin");
+      if (result.value.kind === "pin") {
+        expect(result.value.shapes).toHaveLength(3);
+      }
     }
+  });
+
+  test("a body with no kind is a pin, as before general notes", () => {
+    const { kind: _k, ...old } = newFeedback();
+    const result = validateNewFeedback(old);
+    expect(result.ok && result.value.kind).toBe("pin");
+  });
+
+  test("accepts a general note with no element at all", () => {
+    const result = validateNewFeedback(newGeneral({ guestName: "Sam" }));
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.value).toEqual({
+        kind: "general",
+        path: "/about",
+        viewportWidth: 1280,
+        comment: "Can we add an FAQ page before launch?\n\nNo rush.",
+        guestName: "Sam",
+        captcha: undefined,
+      });
+    }
+  });
+
+  test("a general note drops element fields it was sent", () => {
+    const result = validateNewFeedback({
+      ...newGeneral(),
+      selector: "body",
+      shapes: [{ kind: "box", x: 0, y: 0, width: 1, height: 1 }],
+    });
+    expect(result.ok && "selector" in result.value).toBe(false);
+    expect(result.ok && "shapes" in result.value).toBe(false);
+  });
+
+  test("a general note still needs its page and a comment", () => {
+    const errors = errorsFor(newGeneral({ path: "nope", comment: " " }));
+    expect(errors.path).toBeDefined();
+    expect(errors.comment).toBeDefined();
+  });
+
+  test("refuses an unknown kind", () => {
+    expect(errorsFor({ ...newGeneral(), kind: "sticky" }).kind).toBeDefined();
   });
 
   test("refuses things that aren't objects", () => {

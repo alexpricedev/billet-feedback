@@ -1,8 +1,11 @@
 import { CryptoHasher, type SQL } from "bun";
 import type {
   FeedbackItem,
+  FeedbackKind,
   FeedbackStatus,
+  GeneralItem,
   NewFeedback,
+  PinItem,
   Rect,
   Shape,
 } from "./shared";
@@ -14,14 +17,16 @@ import type {
 
 export type Row = {
   id: string | number | bigint;
+  kind: FeedbackKind;
   path: string;
   viewport_width: number;
-  selector: string;
+  /** Null for a general note, as are the anchor and last_rect. */
+  selector: string | null;
   text_snippet: string;
-  anchor_x: number;
-  anchor_y: number;
+  anchor_x: number | null;
+  anchor_y: number | null;
   shapes: Shape[] | string;
-  last_rect: Rect | string;
+  last_rect: Rect | string | null;
   comment: string;
   user_id: string | null;
   user_label: string | null;
@@ -51,27 +56,35 @@ const isMine = (row: Row, owner: Owner | null): boolean =>
 const json = <T>(value: T | string): T =>
   typeof value === "string" ? (JSON.parse(value) as T) : value;
 
-export const toItem = (row: Row, owner: Owner | null = null): FeedbackItem => ({
-  id: Number(row.id),
-  path: row.path,
-  viewportWidth: row.viewport_width,
-  selector: row.selector,
-  textSnippet: row.text_snippet,
-  anchorX: Number(row.anchor_x),
-  anchorY: Number(row.anchor_y),
-  shapes: json<Shape[]>(row.shapes),
-  lastRect: json<Rect>(row.last_rect),
-  comment: row.comment,
-  author:
-    row.user_id !== null
-      ? { name: row.user_label ?? "Unknown user", verified: true }
-      : { name: row.guest_name ?? "Guest", verified: false },
-  status: row.status,
-  createdAt: new Date(row.created_at).toISOString(),
-  updatedAt: new Date(row.updated_at).toISOString(),
-  editedAt: row.edited_at ? new Date(row.edited_at).toISOString() : null,
-  mine: row.status === "open" && isMine(row, owner),
-});
+export const toItem = (row: Row, owner: Owner | null = null): FeedbackItem => {
+  const base = {
+    id: Number(row.id),
+    path: row.path,
+    viewportWidth: row.viewport_width,
+    comment: row.comment,
+    author:
+      row.user_id !== null
+        ? { name: row.user_label ?? "Unknown user", verified: true }
+        : { name: row.guest_name ?? "Guest", verified: false },
+    status: row.status,
+    createdAt: new Date(row.created_at).toISOString(),
+    updatedAt: new Date(row.updated_at).toISOString(),
+    editedAt: row.edited_at ? new Date(row.edited_at).toISOString() : null,
+    mine: row.status === "open" && isMine(row, owner),
+  };
+  // A row from before the general-notes migration has no kind: it's a pin.
+  if (row.kind === "general") return { ...base, kind: "general" };
+  return {
+    ...base,
+    kind: "pin",
+    selector: row.selector ?? "",
+    textSnippet: row.text_snippet,
+    anchorX: Number(row.anchor_x),
+    anchorY: Number(row.anchor_y),
+    shapes: json<Shape[]>(row.shapes),
+    lastRect: json<Rect>(row.last_rect ?? "null"),
+  };
+};
 
 export type Author =
   | { userId: string; userLabel: string }
@@ -86,15 +99,17 @@ export const insertItem = async (
   const userLabel = "userId" in author ? author.userLabel : null;
   const guestName = "guestName" in author ? author.guestName : null;
   const sessionHash = "sessionHash" in author ? author.sessionHash : null;
+  const pin = item.kind === "general" ? null : item;
   const rows = (await db`
     INSERT INTO feedback_item (
-      path, viewport_width, selector, text_snippet, anchor_x, anchor_y,
+      kind, path, viewport_width, selector, text_snippet, anchor_x, anchor_y,
       shapes, last_rect, comment, user_id, user_label, guest_name, session_hash
     ) VALUES (
-      ${item.path}, ${item.viewportWidth}, ${item.selector}, ${item.textSnippet},
-      ${item.anchorX}, ${item.anchorY},
-      ${JSON.stringify(item.shapes)}::text::jsonb,
-      ${JSON.stringify(item.lastRect)}::text::jsonb,
+      ${pin ? "pin" : "general"}, ${item.path}, ${item.viewportWidth},
+      ${pin?.selector ?? null}, ${pin?.textSnippet ?? ""},
+      ${pin?.anchorX ?? null}, ${pin?.anchorY ?? null},
+      ${JSON.stringify(pin?.shapes ?? [])}::text::jsonb,
+      ${pin ? JSON.stringify(pin.lastRect) : null}::text::jsonb,
       ${item.comment}, ${userId}, ${userLabel}, ${guestName}, ${sessionHash}
     )
     RETURNING *
@@ -103,19 +118,37 @@ export const insertItem = async (
   return toItem(rows[0] as Row, owner);
 };
 
-/** The open items on one page, oldest first, so pin numbers stay stable. */
+/** The open pins on one page, oldest first, so pin numbers stay stable. */
 export const openItemsForPath = async (
   db: SQL,
   path: string,
   owner: Owner | null = null,
-): Promise<FeedbackItem[]> => {
+): Promise<PinItem[]> => {
   const rows = (await db`
     SELECT * FROM feedback_item
-    WHERE path = ${path} AND status = 'open'
+    WHERE path = ${path} AND status = 'open' AND kind = 'pin'
     ORDER BY id
     LIMIT 200
   `) as Row[];
-  return rows.map((row) => toItem(row, owner));
+  return rows.map((row) => toItem(row, owner) as PinItem);
+};
+
+/**
+ * The open general notes from every page, oldest first. A general note isn't
+ * about one spot, so the panel shows it wherever it is opened.
+ */
+export const openGeneralNotes = async (
+  db: SQL,
+  owner: Owner | null = null,
+): Promise<GeneralItem[]> => {
+  const rows = (await db`
+    SELECT * FROM feedback_item
+    WHERE kind = 'general' AND status = 'open'
+    ORDER BY id DESC
+    LIMIT 200
+  `) as Row[];
+  // The newest 200, shown oldest first: a note just sent is always among them.
+  return rows.reverse().map((row) => toItem(row, owner) as GeneralItem);
 };
 
 /**
@@ -137,8 +170,11 @@ export const updateOwnItem = async (
   const rows = (await db`
     UPDATE feedback_item SET
       comment = ${change.comment},
-      shapes = ${JSON.stringify(change.shapes)}::text::jsonb,
-      last_rect = COALESCE(${lastRect}::text::jsonb, last_rect),
+      -- A general note has nothing to draw around, whatever is sent.
+      shapes = CASE WHEN kind = 'general' THEN '[]'::jsonb
+        ELSE ${JSON.stringify(change.shapes)}::text::jsonb END,
+      last_rect = CASE WHEN kind = 'general' THEN NULL
+        ELSE COALESCE(${lastRect}::text::jsonb, last_rect) END,
       edited_at = now(),
       updated_at = now()
     WHERE id = ${change.id}

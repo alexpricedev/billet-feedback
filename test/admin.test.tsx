@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { renderToString } from "preact-render-to-string";
 import { type AdminPageProps, FeedbackAdmin } from "../src/admin";
 import { toAgentInstructions, toGitHubIssue } from "../src/format";
-import { item } from "./fixtures";
+import { generalItem, item } from "./fixtures";
 
 const props = (overrides: Partial<AdminPageProps> = {}): AdminPageProps => {
   const hostile = item({
@@ -33,6 +33,26 @@ describe("FeedbackAdmin", () => {
     expect(html).not.toContain("<img");
     expect(html).toContain("&lt;script>");
     expect(html).toContain("(not signed in)");
+  });
+
+  test("marks a general note, and keeps the page it was written on", () => {
+    const note = generalItem();
+    const html = renderToString(
+      <FeedbackAdmin
+        {...props({
+          items: [
+            {
+              item: note,
+              agent: toAgentInstructions(note),
+              github: toGitHubIssue(note),
+            },
+          ],
+        })}
+      />,
+    );
+    expect(html).toContain("General note");
+    expect(html).toContain('href="/about"');
+    expect(html).not.toContain("1280px");
   });
 
   test("each row has both copy buttons and status forms with the token", () => {

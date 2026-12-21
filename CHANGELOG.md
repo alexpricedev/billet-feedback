@@ -2,6 +2,21 @@
 
 All notable changes to this project are documented here. This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+Added
+
+- General notes: feedback that isn't about one spot on the page, to replace a shared doc of questions and points.
+  - The panel now opens on a text box. **Send** saves a general note; **Point at the page** pins it to an element and opens the drawing tools, as before. Pointing keeps what was written, and **Remove** unpins it again.
+  - A general note keeps the page it was written on, and shows under **General** in the panel on every page, with that page beside it. Authors can edit and delete their own, as with pins.
+  - The admin list, the copy formats and the daily digest all mark general notes as such.
+  - A new migration, `@alexpricedev/billet-feedback/migration-general`, adds `feedback_item.kind` and lets a general note leave the element columns empty. Required: existing installs add it as their next migration.
+
+Changed
+
+- `FeedbackItem` is now `PinItem | GeneralItem`, told apart by `kind`; only a pin has `selector`, `anchorX`, `shapes` and the rest. `NewFeedback` is split the same way, and a body with no `kind` is still a pin.
+- `GET /feedback/api/items` answers `{ items, notes }`: the page's open pins, and the open general notes from every page.
+
 ## [0.2.0]
 
 Added
