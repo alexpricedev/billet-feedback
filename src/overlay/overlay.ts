@@ -11,6 +11,8 @@ import {
   type GeneralItem,
   initialsOf,
   isPosition,
+  itemFromHash,
+  itemLink,
   LIMITS,
   type NewFeedback,
   type PinItem,
@@ -107,6 +109,14 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
   // Resolved and won't-fix items from every page, for the Done tab.
   let done: FeedbackItem[] = [];
   let tab: "open" | "done" = "open";
+  // Done's groups for other pages, opened or folded by hand. A group with
+  // something new in it starts open; one not in here follows that.
+  const groupsOpen = new Map<string, boolean>();
+  // Groups showing every item rather than the first few.
+  const groupsFull = new Set<string>();
+  // A closed pin on this page whose thread is open: open pins are in
+  // `placed`, closed ones are only found when their thread is opened.
+  let closedPin: Placed | null = null;
   // The item whose thread is open, and the thread once it has loaded.
   let threadItem: FeedbackItem | null = null;
   let thread: Thread | null = null;
@@ -485,6 +495,24 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
       layer.append(g);
     }
 
+    // A closed pin on this page, while its thread is open: its drawings and
+    // a done pin, so the conversation has its place on the page.
+    if (mode === "thread" && closedPin?.element?.isConnected) {
+      const box = documentRect(closedPin.element);
+      const g = s("g", { class: "bf-item bf-item-focused" });
+      for (const shape of closedPin.item.shapes) {
+        drawShape(toAbsolute(shape, box), g);
+      }
+      drawPin(
+        g,
+        anchorPoint(closedPin.item.anchorX, closedPin.item.anchorY, box),
+        "✓",
+        false,
+        null,
+      );
+      layer.append(g);
+    }
+
     if (draft?.element.isConnected) {
       const box = documentRect(draft.element);
       const g = s("g", { class: "bf-item bf-draft" });
@@ -816,6 +844,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
     marker: Node,
     where: string,
     own: Node | null,
+    elsewhere: string | null = null,
   ) => {
     const act = activity(item);
     const classes = ["bf-entry"];
@@ -827,7 +856,9 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
         class: classes.join(" "),
         "data-item": item.id,
         tabindex: 0,
-        "aria-label": `${item.comment.slice(0, 80)}. Open the conversation.`,
+        "aria-label": elsewhere
+          ? `${item.comment.slice(0, 80)}. Go to ${elsewhere} to see it.`
+          : `${item.comment.slice(0, 80)}. Open the conversation.`,
       },
       marker,
       h(
@@ -846,7 +877,11 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
         own,
       ),
     );
-    const openIt = () => void openThread(item);
+    if (elsewhere) li.append(goIcon());
+    // An item on another page is seen there: its pin and drawings need it.
+    const openIt = elsewhere
+      ? () => window.location.assign(itemLink(item.path, item.id))
+      : () => void openThread(item);
     li.addEventListener("click", openIt);
     li.addEventListener("keydown", (event) => {
       if (event.target !== li) return;
@@ -885,7 +920,25 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
       canEdit(note) ? ownActions(note.id, () => startEditNote(note)) : null,
     );
 
-  const doneRow = (item: FeedbackItem) =>
+  /** Lucide's "arrow-up-right": this one takes you to another page. */
+  const goIcon = () => {
+    const icon = s("svg", {
+      class: "bf-go",
+      width: 14,
+      height: 14,
+      viewBox: "0 0 24 24",
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": 2,
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+      "aria-hidden": "true",
+    });
+    icon.append(s("path", { d: "M7 17 17 7" }), s("path", { d: "M7 7h10v10" }));
+    return icon;
+  };
+
+  const doneRow = (item: FeedbackItem, elsewhere: string | null = null) =>
     entryRow(
       item,
       item.status === "resolved"
@@ -899,8 +952,9 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
             { class: "bf-num bf-num-closed", "aria-label": "Won't fix" },
             "–",
           ),
-      item.kind === "general" ? " · general" : ` · on ${item.path}`,
+      "",
       null,
+      elsewhere,
     );
 
   /** What's changed since the last visit, counted for the banner. */
@@ -1001,21 +1055,111 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
     ];
   };
 
+  // How many of a group's items show before "more".
+  const GROUP_PREVIEW = 2;
+  const GENERAL_GROUP = "general";
+
+  /**
+   * One folded group of closed items: a page, or the general notes. Pins
+   * from another page take you there; general notes open in place.
+   */
+  const doneGroup = (key: string, label: string, items: FeedbackItem[]) => {
+    const hasNew = items.some((i) => i.unseen);
+    const isOpen = groupsOpen.get(key) ?? hasNew;
+    const id = `bf-group-${key === GENERAL_GROUP ? "general" : items[0]?.id}`;
+    const toggle = button(
+      "",
+      () => {
+        groupsOpen.set(key, !isOpen);
+        render();
+      },
+      "bf-group",
+      { "aria-expanded": isOpen ? "true" : "false", "aria-controls": id },
+    );
+    toggle.append(
+      h(
+        "span",
+        { class: "bf-group-name" },
+        chevron(isOpen),
+        key === GENERAL_GROUP ? label : h("code", {}, label),
+      ),
+      h(
+        "span",
+        { class: "bf-group-count" },
+        hasNew
+          ? `${items.length} · ${items.filter((i) => i.unseen).length} new`
+          : String(items.length),
+      ),
+    );
+    if (!isOpen) return [toggle];
+    const full = groupsFull.has(key) || items.length <= GROUP_PREVIEW + 1;
+    const shown = full ? items : items.slice(0, GROUP_PREVIEW);
+    const elsewhere = key === GENERAL_GROUP ? null : label;
+    return [
+      toggle,
+      h(
+        "ol",
+        { class: "bf-list", id },
+        ...shown.map((item) => doneRow(item, elsewhere)),
+      ),
+      full
+        ? null
+        : button(
+            `+ ${items.length - shown.length} more on ${label}`,
+            () => {
+              groupsFull.add(key);
+              render();
+            },
+            "bf-more",
+          ),
+    ];
+  };
+
+  /** ▸ or ▾, beside a group's name. */
+  const chevron = (open: boolean) => {
+    const icon = s("svg", {
+      width: 12,
+      height: 12,
+      viewBox: "0 0 24 24",
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": 2.5,
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+      "aria-hidden": "true",
+    });
+    icon.append(s("path", { d: open ? "m6 9 6 6 6-6" : "m9 6 6 6-6 6" }));
+    return icon;
+  };
+
   const doneTab = () => {
     if (!done.length) {
       return [h("p", { class: "bf-empty" }, "Nothing has been closed yet.")];
     }
-    const fresh = done.filter((i) => i.unseen);
-    const earlier = done.filter((i) => !i.unseen);
+    // This page's pins first, then every other page, folded, most recently
+    // closed first, then the general notes.
+    const here = done.filter((i) => i.kind === "pin" && i.path === path());
+    const pages = new Map<string, FeedbackItem[]>();
+    const general: FeedbackItem[] = [];
+    for (const item of done) {
+      if (item.kind === "general") general.push(item);
+      else if (item.path !== path()) {
+        pages.set(item.path, [...(pages.get(item.path) ?? []), item]);
+      }
+    }
+    const others = [...pages].flatMap(([page, items]) =>
+      doneGroup(page, page, items),
+    );
+    if (general.length) {
+      others.push(...doneGroup(GENERAL_GROUP, "General notes", general));
+    }
     return [
-      fresh.length ? listHeading("New since your last visit") : null,
-      fresh.length
-        ? h("ol", { class: "bf-list" }, ...fresh.map(doneRow))
-        : null,
-      earlier.length && fresh.length ? listHeading("Earlier") : null,
-      earlier.length
-        ? h("ol", { class: "bf-list" }, ...earlier.map(doneRow))
-        : null,
+      listHeading("On this page"),
+      here.length
+        ? h("ol", { class: "bf-list" }, ...here.map((i) => doneRow(i)))
+        : h("p", { class: "bf-empty" }, "Nothing closed on this page yet."),
+      others.length ? listHeading("Other pages") : null,
+      ...others,
     ];
   };
 
@@ -1532,7 +1676,9 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
   /** The element the open thread's pin points at, if it's on this page. */
   function threadElement(): Element | null {
     if (!threadItem || threadItem.kind !== "pin") return null;
-    const el = placed.find((p) => p.item.id === threadItem?.id)?.element;
+    const el =
+      placed.find((p) => p.item.id === threadItem?.id)?.element ??
+      (closedPin?.item.id === threadItem.id ? closedPin.element : null);
     return el?.isConnected ? el : null;
   }
 
@@ -1979,6 +2125,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
     confirmingDone = false;
     confirmDeleteId = null;
     focusedId = item.id;
+    closedPin = closedPinFor(item);
     mode = "thread";
     focusReply = true;
     setStatus("");
@@ -1991,6 +2138,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
       thread = res.thread;
       threadItem = res.thread.item;
       canChangeStatus = res.canChangeStatus;
+      closedPin = closedPinFor(res.thread.item);
     } catch (err) {
       setStatus(
         err instanceof Error ? err.message : "Couldn't load the conversation.",
@@ -2000,7 +2148,63 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
     render();
   }
 
+  /** A pin on this page that isn't in `placed`, found on the page. */
+  function closedPinFor(item: FeedbackItem): Placed | null {
+    if (item.kind !== "pin" || item.path !== path()) return null;
+    if (placed.some((p) => p.item.id === item.id)) return null;
+    const r = resolveElement(item.selector, item.textSnippet);
+    return { item, number: 0, element: r.found ? r.element : null };
+  }
+
+  /** Take `#feedback-42` off the address once its thread is left. */
+  function clearItemHash() {
+    if (itemFromHash(window.location.hash) === null) return;
+    history.replaceState(
+      history.state,
+      "",
+      window.location.pathname + window.location.search,
+    );
+  }
+
+  /**
+   * Arriving with `#feedback-42` (from the Done tab, the admin inbox, or a
+   * link someone sent): open the panel on that item's conversation.
+   */
+  async function openFromHash() {
+    const id = itemFromHash(window.location.hash);
+    if (id === null) return;
+    // Never over a half-written comment or drawing.
+    if (mode === "composing" || mode === "picking" || isDirty()) return;
+    minimised = false;
+    if (mode === "closed") {
+      mode = "browsing";
+      setStatus("Loading…");
+      render();
+      await load();
+    }
+    const listed = [...placed.map((p) => p.item), ...notes, ...done].find(
+      (i) => i.id === id,
+    );
+    let item: FeedbackItem | null = listed ?? null;
+    if (!item) {
+      try {
+        item = (await fetchThread(id)).thread.item;
+      } catch (err) {
+        setStatus(
+          err instanceof Error ? err.message : "Couldn't load that feedback.",
+          "error",
+        );
+        render();
+        return;
+      }
+    }
+    tab = item.status === "open" ? "open" : "done";
+    await openThread(item);
+  }
+
   function backToList() {
+    clearItemHash();
+    closedPin = null;
     confirmingDiscard = null;
     confirmingDone = false;
     threadItem = null;
@@ -2283,6 +2487,8 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
   }
 
   function close() {
+    clearItemHash();
+    closedPin = null;
     // Whatever was there to see has now been seen.
     if (session && mode !== "closed") postSeen(session.seenToken);
     threadItem = null;
@@ -2321,6 +2527,11 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
       render();
     } else if (mode === "closed") open();
     else requestClose();
+  });
+
+  // A link to one item, followed on this page or arriving from another.
+  window.addEventListener("hashchange", () => void openFromHash(), {
+    signal,
   });
 
   // Leaving the page with the panel open counts as having looked at it.
@@ -2426,6 +2637,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
   resizeObserver?.observe(document.body);
 
   render();
+  void openFromHash();
 
   return {
     open,

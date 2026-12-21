@@ -114,11 +114,12 @@ While you're adding or editing feedback, the page itself is frozen: its links, b
 
 In the panel:
 
-- Two tabs. **Open** lists the page's pinned items (**On this page**) and the open general notes from every page (**General**). **Done** lists the latest 50 items that have been resolved or marked won't fix, from every page. The **Feedback** button counts what's open.
-- **Since your last visit.** When something has happened since you last closed the panel (a reply, or an item marked done), a line at the top says so, and **Show me** opens the Done tab with the new ones first. The server remembers when you last looked, per signed-in user or per guest session.
+- Two tabs. **Open** lists the page's pinned items (**On this page**) and the open general notes from every page (**General**). **Done** lists the latest 50 items that have been resolved or marked won't fix: this page's first (**On this page**), then **Other pages**, one folded row per page with a count, and the closed general notes. A page with something new since your last visit starts open. The **Feedback** button counts what's open.
+- **Since your last visit.** When something has happened since you last closed the panel (a reply, or an item marked done), a line at the top says so, and **Show me** opens the Done tab, with the pages that have something new opened. The server remembers when you last looked, per signed-in user or per guest session.
 - **Every item is a conversation.** Click an item to open its thread: the comment, then every reply and status change, oldest first. Anyone who can see the panel can reply; guests give their name the first time.
   - The item's author and admins also see **Looks good, it's done** (marks it resolved, after a "Mark this done?" check if nobody has said it's fixed yet), and on a closed item **Reopen with this reply**. **Back** returns to the list where you left it.
   - Replies can't be edited or deleted.
+- **Links to one item.** A closed item from another page takes you to that page with its conversation open, and its pin and drawings back on the element. The address carries the item (`/about#feedback-42`), so the same link works from an email or a chat.
 - Every open pinned item on the page has a numbered pin. Click a number, or the item in the list, to see that item's drawings. Only the selected item's drawings are shown, so a busy page stays readable.
 - Items you wrote have **Edit** and **Delete** buttons while they are open and nobody has replied to them. **Edit** reopens the item with its comment and drawings (a general note, just its comment); press **Save changes** when you're done. **Delete** asks twice.
 - An item whose element has gone from the page is marked "Element no longer found", with a grey pin at its last known position.
@@ -508,7 +509,7 @@ To change the time, pass `schedule` (a cron expression) and `timeZone` (an IANA 
 - **The opened item** shows the page and element it's pinned to, then the thread, then a reply box with:
   - **Reply**, and **Reply and resolve**
   - **Resolve** and **Won't fix**, which also send anything typed in the box; on a closed item, **Reopen**
-  - **Copy for agent**, **Copy as GitHub ticket** and **Open on the page**
+  - **Copy for agent**, **Copy as GitHub ticket** and **Open on the page**, which opens the item's conversation on its page
 - **Several at once.** Tick rows to **Resolve ticked**, or to **Copy as one agent brief**: the ticked items' agent text, one after another, for one coding session.
 - **Keys:** **J** and **K** move between items, **R** resolves, **W** marks won't fix, **C** copies for an agent, **X** ticks, **/** searches.
 

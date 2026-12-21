@@ -218,6 +218,20 @@ export interface ThreadSummary {
   last: ThreadEntry | null;
 }
 
+/**
+ * The link to one item: its page, with the conversation opened on arrival
+ * (`/about#feedback-42`). The overlay reads the hash; it works from an email
+ * or a chat as well as from the panel.
+ */
+export const itemLink = (path: string, id: number): string =>
+  `${path}#feedback-${id}`;
+
+/** The item id in a `#feedback-42` hash, or null. */
+export const itemFromHash = (hash: string): number | null => {
+  const match = /^#feedback-(\d{1,15})$/.exec(hash);
+  return match ? Number(match[1]) : null;
+};
+
 /** Up to two initials for an avatar, from a name or an email address. */
 export const initialsOf = (name: string): string =>
   name

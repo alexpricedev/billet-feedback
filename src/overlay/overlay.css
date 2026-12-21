@@ -1066,3 +1066,69 @@
     display: none;
   }
 }
+
+/* Done's other pages: one folded row each, with a count. */
+.bf-root .bf-group {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: var(--radius-sm, 6px);
+  background: var(--surface-muted, #f5f5f5);
+  color: var(--text, #171717);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.bf-root .bf-group:hover {
+  background: var(--surface-hover, #ebebeb);
+}
+
+.bf-group-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.bf-group-name code {
+  font:
+    600 12px ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+}
+
+.bf-group-count {
+  flex: none;
+  padding: 1px 8px;
+  border-radius: 9px;
+  background: var(--surface-strong, #e5e5e5);
+  color: var(--text-secondary, #404040);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.bf-root .bf-more {
+  align-self: flex-start;
+  padding: 2px 8px;
+  border: 0;
+  background: none;
+  color: var(--text-secondary, #525252);
+  font-size: 12px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* An item on another page: it takes you there. */
+.bf-go {
+  flex: none;
+  margin: 3px 0 0 auto;
+  color: var(--accent-text, #0057c2);
+}

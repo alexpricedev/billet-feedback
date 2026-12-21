@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented here. This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+Changed
+
+- The panel's Done tab is split by page: this page's closed items first, then one folded row per other page with a count, then the closed general notes. A page with something new since your last visit starts open, and a long group shows two items and a "more" button.
+- A closed item from another page takes you to that page, with its conversation open and its pin and drawings on the element. A closed pin on this page shows its drawings while its conversation is open, as open ones do.
+
+Added
+
+- Item links: `/about#feedback-42` opens the panel on that item's conversation. The admin inbox's **Open on the page** uses them. `itemLink` and `itemFromHash` are exported from the package.
+
 ## [0.3.0]
 
 Added

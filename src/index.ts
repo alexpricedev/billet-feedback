@@ -46,6 +46,8 @@ export {
   type FeedbackKind,
   type FeedbackStatus,
   type GeneralItem,
+  itemFromHash,
+  itemLink,
   KINDS,
   LIMITS,
   type NewFeedback,
