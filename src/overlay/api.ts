@@ -11,6 +11,7 @@ import {
   type Rect,
   type SessionInfo,
   type Shape,
+  type ThreadResponse,
 } from "../shared";
 
 export class FeedbackApiError extends Error {
@@ -132,4 +133,53 @@ export const deleteItem = async (
     body: JSON.stringify({ action: "delete", id }),
   });
   if (!res.ok) throw await readError(res);
+};
+
+/** An item and its whole thread. */
+export const fetchThread = async (id: number): Promise<ThreadResponse> => {
+  const res = await fetch(`${PATHS.thread}?id=${id}`, {
+    credentials: "same-origin",
+    headers: { Accept: "application/json" },
+  });
+  if (!res.ok) throw await readError(res);
+  return (await res.json()) as ThreadResponse;
+};
+
+/** Reply, mark done or reopen: answers the thread as it now stands. */
+export const postThread = async (
+  threadToken: string,
+  post: {
+    itemId: number;
+    body?: string;
+    status?: "open" | "resolved";
+    guestName?: string;
+    captcha?: string;
+  },
+): Promise<ThreadResponse> => {
+  const res = await fetch(PATHS.thread, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+      [CSRF_HEADER]: threadToken,
+    },
+    body: JSON.stringify(post),
+  });
+  if (!res.ok) throw await readError(res);
+  return (await res.json()) as ThreadResponse;
+};
+
+/**
+ * Note that everything in the panel has now been seen. `keepalive` lets it
+ * finish as the page goes away; unlike sendBeacon it can carry the CSRF header.
+ * Failures don't matter: things just stay marked new a little longer.
+ */
+export const postSeen = (seenToken: string): void => {
+  void fetch(PATHS.seen, {
+    method: "POST",
+    credentials: "same-origin",
+    keepalive: true,
+    headers: { [CSRF_HEADER]: seenToken },
+  }).catch(() => {});
 };

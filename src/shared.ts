@@ -202,6 +202,13 @@ export interface Thread {
   entries: ThreadEntry[];
 }
 
+/** What GET and POST /feedback/api/thread answer. */
+export interface ThreadResponse {
+  thread: Thread;
+  /** The person asking may mark it done or reopen it: its author, or an admin. */
+  canChangeStatus: boolean;
+}
+
 /** What a list shows about a thread without loading it. */
 export interface ThreadSummary {
   replies: number;

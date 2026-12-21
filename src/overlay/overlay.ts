@@ -17,6 +17,9 @@ import {
   type Rect,
   type SessionInfo,
   type Shape,
+  type StatusEntry,
+  type Thread,
+  type ThreadEntry,
 } from "../shared";
 import {
   deleteItem,
@@ -24,7 +27,10 @@ import {
   FeedbackApiError,
   fetchItems,
   fetchSession,
+  fetchThread,
   postItem,
+  postSeen,
+  postThread,
 } from "./api";
 import { solveChallenge } from "./captcha";
 import { clear, documentRect, h, own, s } from "./dom";
@@ -69,8 +75,9 @@ interface Placed {
 
 // Browsing is also where a note is written: send it as it is for a general
 // note, or point at the page (picking) to pin it and draw (composing).
-// Composing with no draft is editing one of your own general notes.
-type Mode = "closed" | "browsing" | "picking" | "composing";
+// Composing with no draft is editing one of your own general notes. Thread
+// is one item opened, with its replies and a box to answer.
+type Mode = "closed" | "browsing" | "picking" | "composing" | "thread";
 
 export interface OverlayOptions {
   /** Defaults to location.pathname. */
@@ -96,6 +103,20 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
   let placed: Placed[] = [];
   // Open general notes from every page: they aren't about one spot.
   let notes: GeneralItem[] = [];
+  // Resolved and won't-fix items from every page, for the Done tab.
+  let done: FeedbackItem[] = [];
+  let tab: "open" | "done" = "open";
+  // The item whose thread is open, and the thread once it has loaded.
+  let threadItem: FeedbackItem | null = null;
+  let thread: Thread | null = null;
+  // The person may mark the open thread's item done or reopen it.
+  let canChangeStatus = false;
+  let reply = "";
+  let focusReply = false;
+  // "Mark this done?", asked before someone closes an item themselves.
+  let confirmingDone = false;
+  // Where the list was scrolled when a thread was opened, to go back to.
+  let listScroll = 0;
   let draft: Draft | null = null;
   let tool: Tool | null = null;
   let drag: { start: Point; current: Point } | null = null;
@@ -728,82 +749,275 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
   const listHeading = (text: string) =>
     h("h3", { class: "bf-list-title" }, text);
 
+  /** "today", "yesterday", a weekday this week, or a date. */
+  const when = (iso: string): string => {
+    const date = new Date(iso);
+    const day = (d: Date) =>
+      new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    const days = Math.round((day(new Date()) - day(date)) / 86_400_000);
+    if (days <= 0) return "today";
+    if (days === 1) return "yesterday";
+    if (days < 7)
+      return date.toLocaleDateString(undefined, { weekday: "long" });
+    return date.toLocaleDateString(undefined, {
+      day: "numeric",
+      month: "short",
+    });
+  };
+
+  const who = (entry: ThreadEntry, start = false): string =>
+    entry.mine ? (start ? "You" : "you") : entry.author.name;
+
+  /** The latest thing that happened to an item, for its line in a list. */
+  const activity = (item: FeedbackItem): string => {
+    const t = item.thread;
+    if (!t?.last) return "";
+    const last = t.last;
+    if (last.kind === "reply") {
+      const replied = `${who(last, true)} replied`;
+      return t.replies > 1 ? `${replied} · ${t.replies} replies` : replied;
+    }
+    if (last.status === "resolved") {
+      return `Resolved by ${who(last)} ${when(last.createdAt)}`;
+    }
+    if (last.status === "wont_fix") return `Won't fix · ${who(last)}`;
+    return `Reopened by ${who(last)}`;
+  };
+
+  /** A status change, as a line in the thread. */
+  const statusEvent = (entry: StatusEntry): string => {
+    const name = who(entry, true);
+    if (entry.status === "resolved") return `${name} marked this done`;
+    if (entry.status === "wont_fix") return `${name} marked this won't fix`;
+    return `${name} reopened this`;
+  };
+
+  /** Lucide's "check", small, for done items. */
+  const checkIcon = () => {
+    const icon = s("svg", {
+      width: 12,
+      height: 12,
+      viewBox: "0 0 24 24",
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": 3,
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+      "aria-hidden": "true",
+    });
+    icon.append(s("path", { d: "M20 6 9 17l-5-5" }));
+    return icon;
+  };
+
+  /** One item in a list. Clicking it, or Enter on it, opens its thread. */
+  const entryRow = (
+    item: FeedbackItem,
+    marker: Node,
+    where: string,
+    own: Node | null,
+  ) => {
+    const act = activity(item);
+    const classes = ["bf-entry"];
+    if (item.id === focusedId) classes.push("bf-entry-focused");
+    if (item.unseen) classes.push("bf-entry-new");
+    const li = h(
+      "li",
+      {
+        class: classes.join(" "),
+        "data-item": item.id,
+        tabindex: 0,
+        "aria-label": `${item.comment.slice(0, 80)}. Open the conversation.`,
+      },
+      marker,
+      h(
+        "div",
+        { class: "bf-entry-body" },
+        h("p", { class: "bf-entry-comment" }, item.comment),
+        h(
+          "p",
+          { class: "bf-entry-meta" },
+          authorLabel(item.author),
+          where,
+          item.editedAt ? " · edited" : "",
+          act ? ` · ${act}` : "",
+          item.unseen ? h("strong", { class: "bf-new" }, " · new") : null,
+        ),
+        own,
+      ),
+    );
+    const openIt = () => void openThread(item);
+    li.addEventListener("click", openIt);
+    li.addEventListener("keydown", (event) => {
+      if (event.target !== li) return;
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        openIt();
+      }
+    });
+    return li;
+  };
+
+  const openPinRow = (p: Placed) => {
+    const lost = !p.element?.isConnected;
+    return entryRow(
+      p.item,
+      h(
+        "span",
+        { class: lost ? "bf-num bf-num-lost" : "bf-num" },
+        String(p.number),
+      ),
+      lost ? " · Element no longer found" : "",
+      p.item.mine ? ownActions(p.item.id, () => startEdit(p), lost) : null,
+    );
+  };
+
+  const openNoteRow = (note: GeneralItem) =>
+    entryRow(
+      note,
+      h("span", { class: "bf-num bf-num-note", "aria-hidden": "true" }),
+      ` · from ${note.path}`,
+      note.mine ? ownActions(note.id, () => startEditNote(note)) : null,
+    );
+
+  const doneRow = (item: FeedbackItem) =>
+    entryRow(
+      item,
+      item.status === "resolved"
+        ? h(
+            "span",
+            { class: "bf-num bf-num-done", "aria-label": "Done" },
+            checkIcon(),
+          )
+        : h(
+            "span",
+            { class: "bf-num bf-num-closed", "aria-label": "Won't fix" },
+            "–",
+          ),
+      item.kind === "general" ? " · general" : ` · on ${item.path}`,
+      null,
+    );
+
+  /** What's changed since the last visit, counted for the banner. */
+  const news = () => {
+    const open: FeedbackItem[] = [...placed.map((p) => p.item), ...notes];
+    const isReply = (i: FeedbackItem) => i.thread?.last?.kind === "reply";
+    return {
+      done: done.filter((i) => i.unseen).length,
+      replies: [...open, ...done].filter((i) => i.unseen && isReply(i)).length,
+      reopened: open.filter(
+        (i) =>
+          i.unseen &&
+          i.thread?.last?.kind === "status" &&
+          i.thread.last.status === "open",
+      ).length,
+    };
+  };
+
+  const banner = () => {
+    const n = news();
+    const parts = [
+      n.done ? `${n.done} done` : "",
+      n.replies
+        ? `${n.replies} new ${n.replies === 1 ? "reply" : "replies"}`
+        : "",
+      n.reopened ? `${n.reopened} reopened` : "",
+    ].filter(Boolean);
+    if (!parts.length) return null;
+    const show = button(
+      "Show me",
+      () => {
+        tab = n.done >= n.replies + n.reopened ? "done" : "open";
+        render();
+      },
+      "bf-link",
+    );
+    return h(
+      "div",
+      { class: "bf-banner", role: "status" },
+      checkIcon(),
+      h(
+        "p",
+        {},
+        h("strong", {}, "Since your last visit: "),
+        `${parts.join(", ")}. `,
+        show,
+      ),
+    );
+  };
+
+  const tabButton = (value: "open" | "done", label: string) => {
+    const on = tab === value;
+    const b = button(
+      label,
+      () => {
+        tab = value;
+        render();
+      },
+      on ? "bf-tab bf-tab-on" : "bf-tab",
+      {
+        role: "tab",
+        "aria-selected": on ? "true" : "false",
+        id: `bf-tab-${value}`,
+        "aria-controls": "bf-tabpanel",
+      },
+    );
+    return b;
+  };
+
+  const tabs = () => {
+    const newDone = done.filter((i) => i.unseen).length;
+    return h(
+      "div",
+      { class: "bf-tabs", role: "tablist", "aria-label": "Feedback" },
+      tabButton("open", `Open ${placed.length + notes.length}`),
+      tabButton(
+        "done",
+        newDone
+          ? `Done ${done.length} · ${newDone} new`
+          : `Done ${done.length}`,
+      ),
+    );
+  };
+
+  const openTab = () => {
+    const list = h("ol", { class: "bf-list" }, ...placed.map(openPinRow));
+    const noteList = h("ol", { class: "bf-list" }, ...notes.map(openNoteRow));
+    return [
+      listHeading("On this page"),
+      placed.length
+        ? list
+        : h("p", { class: "bf-empty" }, "Nothing pinned on this page yet."),
+      listHeading("General"),
+      notes.length
+        ? noteList
+        : h("p", { class: "bf-empty" }, "No general notes yet."),
+    ];
+  };
+
+  const doneTab = () => {
+    if (!done.length) {
+      return [h("p", { class: "bf-empty" }, "Nothing has been closed yet.")];
+    }
+    const fresh = done.filter((i) => i.unseen);
+    const earlier = done.filter((i) => !i.unseen);
+    return [
+      fresh.length ? listHeading("New since your last visit") : null,
+      fresh.length
+        ? h("ol", { class: "bf-list" }, ...fresh.map(doneRow))
+        : null,
+      earlier.length && fresh.length ? listHeading("Earlier") : null,
+      earlier.length
+        ? h("ol", { class: "bf-list" }, ...earlier.map(doneRow))
+        : null,
+    ];
+  };
+
   const browsingView = () => {
     const who = session
       ? session.user
         ? `Commenting as ${session.user.name}`
         : "Not signed in: you'll be asked for your name."
       : "";
-    const list = h("ol", { class: "bf-list" });
-    for (const p of placed) {
-      const lost = !p.element?.isConnected;
-      const li = h(
-        "li",
-        {
-          class:
-            p.item.id === focusedId ? "bf-entry bf-entry-focused" : "bf-entry",
-          "data-item": p.item.id,
-        },
-        h(
-          "span",
-          { class: lost ? "bf-num bf-num-lost" : "bf-num" },
-          String(p.number),
-        ),
-        h(
-          "div",
-          { class: "bf-entry-body" },
-          h("p", { class: "bf-entry-comment" }, p.item.comment),
-          h(
-            "p",
-            { class: "bf-entry-meta" },
-            authorLabel(p.item.author),
-            p.item.editedAt ? " · edited" : "",
-            lost ? " · Element no longer found" : "",
-          ),
-          p.item.mine ? ownActions(p.item.id, () => startEdit(p), lost) : null,
-        ),
-      );
-      li.addEventListener("click", () => {
-        focusedId = p.item.id;
-        if (p.element?.isConnected) {
-          p.element.scrollIntoView({ block: "center", behavior: "smooth" });
-        } else {
-          window.scrollTo({
-            top: Math.max(0, p.item.lastRect.y - 100),
-            behavior: "smooth",
-          });
-        }
-        render();
-      });
-      list.append(li);
-    }
-    const noteList = h("ol", { class: "bf-list" });
-    for (const note of notes) {
-      const li = h(
-        "li",
-        {
-          class:
-            note.id === focusedId ? "bf-entry bf-entry-focused" : "bf-entry",
-          "data-item": note.id,
-        },
-        h("span", { class: "bf-num bf-num-note", "aria-hidden": "true" }),
-        h(
-          "div",
-          { class: "bf-entry-body" },
-          h("p", { class: "bf-entry-comment" }, note.comment),
-          h(
-            "p",
-            { class: "bf-entry-meta" },
-            authorLabel(note.author),
-            ` · from ${note.path}`,
-            note.editedAt ? " · edited" : "",
-          ),
-          note.mine ? ownActions(note.id, () => startEditNote(note)) : null,
-        ),
-      );
-      noteList.append(li);
-    }
-
     return [
       header("Feedback"),
       who ? h("label", { class: "bf-who", for: "bf-comment" }, who) : null,
@@ -830,14 +1044,232 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
         "Send it as it is for a general note, or point at the part of the page it’s about.",
       ),
       statusLine(),
-      listHeading("On this page"),
-      placed.length
-        ? list
-        : h("p", { class: "bf-empty" }, "Nothing pinned on this page yet."),
-      listHeading("General"),
-      notes.length
-        ? noteList
-        : h("p", { class: "bf-empty" }, "No general notes yet."),
+      banner(),
+      tabs(),
+      h(
+        "div",
+        {
+          class: "bf-tabpanel",
+          id: "bf-tabpanel",
+          role: "tabpanel",
+          "aria-labelledby": `bf-tab-${tab}`,
+        },
+        ...(tab === "done" ? doneTab() : openTab()),
+      ),
+    ];
+  };
+
+  // --- One item's thread ---------------------------------------------------
+
+  const initials = (name: string): string =>
+    name
+      .split(/[\s@._-]+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((part) => part[0]?.toUpperCase() ?? "")
+      .join("") || "?";
+
+  const message = (
+    author: { name: string; verified: boolean; admin?: boolean },
+    mine: boolean | undefined,
+    at: string,
+    body: string,
+    extra = "",
+  ) =>
+    h(
+      "li",
+      { class: "bf-msg" },
+      h(
+        "span",
+        {
+          class: author.admin ? "bf-avatar bf-avatar-team" : "bf-avatar",
+          "aria-hidden": "true",
+        },
+        initials(author.name),
+      ),
+      h(
+        "div",
+        { class: "bf-msg-body" },
+        h(
+          "p",
+          { class: "bf-msg-meta" },
+          h("strong", {}, mine ? "You" : authorLabel(author)),
+          ` · ${when(at)}${extra}`,
+        ),
+        h("p", { class: "bf-msg-text" }, body),
+      ),
+    );
+
+  const statusBadge = (item: FeedbackItem) =>
+    h(
+      "span",
+      { class: `bf-badge bf-badge-${item.status}` },
+      item.status === "open"
+        ? "Open"
+        : item.status === "resolved"
+          ? "Done"
+          : "Won't fix",
+    );
+
+  const replyInput = () => {
+    const box = h("textarea", {
+      id: "bf-reply",
+      class: "bf-input bf-comment-input",
+      rows: 3,
+      maxlength: LIMITS.reply,
+      placeholder: "Reply…",
+      "aria-label": "Reply",
+    });
+    box.value = reply;
+    box.addEventListener("input", () => {
+      reply = box.value;
+    });
+    if (focusReply) {
+      focusReply = false;
+      setTimeout(() => box.focus(), 0);
+    }
+    return box;
+  };
+
+  const threadFooter = (item: FeedbackItem) => {
+    if (confirmingDiscard) return confirmDiscardFooter();
+    if (confirmingDone) {
+      return h(
+        "div",
+        {
+          class: "bf-footer bf-confirm",
+          role: "alertdialog",
+          "aria-label": "Mark this done?",
+        },
+        h(
+          "p",
+          { class: "bf-confirm-text" },
+          "Mark this done? It hasn’t been resolved yet.",
+        ),
+        button(
+          "Mark done",
+          () => void sendThread({ status: "resolved" }),
+          "bf-primary",
+        ),
+        button("Not yet", () => {
+          confirmingDone = false;
+          render();
+        }),
+      );
+    }
+    const open = item.status === "open";
+    const buttons = open
+      ? [
+          button(
+            busy ? "Sending…" : "Reply",
+            () => void sendThread({}),
+            "bf-primary",
+            {
+              disabled: !session || busy,
+            },
+          ),
+          canChangeStatus
+            ? button(
+                "Looks good, it’s done",
+                () => {
+                  confirmingDone = true;
+                  render();
+                },
+                "",
+                { disabled: !session || busy },
+              )
+            : null,
+        ]
+      : canChangeStatus
+        ? [
+            button(
+              "Reopen with this reply",
+              () => void sendThread({ status: "open", needsText: true }),
+              "bf-primary",
+              { disabled: !session || busy },
+            ),
+            button("Just reply", () => void sendThread({}), "", {
+              disabled: !session || busy,
+            }),
+          ]
+        : [
+            button(
+              busy ? "Sending…" : "Reply",
+              () => void sendThread({}),
+              "bf-primary",
+              {
+                disabled: !session || busy,
+              },
+            ),
+          ];
+    return h(
+      "div",
+      { class: "bf-reply" },
+      replyInput(),
+      guestNameField(),
+      h("div", { class: "bf-send-row" }, ...buttons),
+    );
+  };
+
+  const threadView = () => {
+    const item = thread?.item ?? threadItem;
+    if (!item) return [];
+    const pin = placed.find((p) => p.item.id === item.id);
+    const title =
+      item.kind === "general"
+        ? "General note"
+        : pin && item.status === "open"
+          ? `#${pin.number} on this page`
+          : `On ${item.path}`;
+    const head = header(title);
+    head.prepend(button("Back", requestCancel, "bf-small"));
+    head.querySelector("h2")?.after(statusBadge(item));
+
+    const entries = thread?.entries ?? [];
+    const noReplies = !entries.some((e) => e.kind === "reply");
+    const note = notes.find((n) => n.id === item.id);
+    const own =
+      item.mine && noReplies
+        ? pin
+          ? ownActions(item.id, () => startEdit(pin), !pin.element?.isConnected)
+          : note
+            ? ownActions(item.id, () => startEditNote(note))
+            : null
+        : null;
+
+    const list = h(
+      "ol",
+      { class: "bf-thread", "aria-label": "Conversation" },
+      message(
+        item.author,
+        item.mine,
+        item.createdAt,
+        item.comment,
+        item.kind === "general" ? ` · from ${item.path}` : "",
+      ),
+      ...entries.map((entry) =>
+        entry.kind === "reply"
+          ? message(entry.author, entry.mine, entry.createdAt, entry.body)
+          : h(
+              "li",
+              {
+                class:
+                  entry.status === "resolved"
+                    ? "bf-event bf-event-done"
+                    : "bf-event",
+              },
+              entry.status === "resolved" ? checkIcon() : null,
+              `${statusEvent(entry)} · ${when(entry.createdAt)}`,
+            ),
+      ),
+    );
+    return [
+      head,
+      list,
+      own,
+      thread ? null : h("p", { class: "bf-hint" }, "Loading the conversation…"),
+      statusLine(),
+      threadFooter(item),
     ];
   };
 
@@ -982,6 +1414,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
    */
   function isDirty(): boolean {
     if (mode === "browsing" || mode === "picking") return comment.trim() !== "";
+    if (mode === "thread") return reply.trim() !== "";
     if (mode !== "composing") return false;
     const shapes = JSON.stringify(draft?.shapes ?? []);
     if (editOriginal) {
@@ -1005,7 +1438,8 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
       render();
       return;
     }
-    cancelDraft();
+    if (mode === "thread") backToList();
+    else cancelDraft();
   }
 
   /** A note set aside for an edit. Cancelling the edit keeps it; closing doesn't. */
@@ -1031,6 +1465,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
     const then = confirmingDiscard;
     confirmingDiscard = null;
     if (then === "close") close();
+    else if (mode === "thread") backToList();
     else cancelDraft();
   }
 
@@ -1061,7 +1496,9 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
         ? pickingView()
         : mode === "composing"
           ? composingView()
-          : browsingView();
+          : mode === "thread"
+            ? threadView()
+            : browsingView();
     // Redrawing the panel replaces its fields. Someone typing when that
     // happens (the list arriving, say) keeps their place in the comment box.
     const active = document.activeElement;
@@ -1088,7 +1525,16 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
   function render() {
     renderPanel();
     renderLayer();
-    if (mode !== "picking" && mode !== "composing") placeHighlight(null);
+    // An open thread outlines the element its pin is on.
+    if (mode === "thread") placeHighlight(threadElement());
+    else if (mode !== "picking" && mode !== "composing") placeHighlight(null);
+  }
+
+  /** The element the open thread's pin points at, if it's on this page. */
+  function threadElement(): Element | null {
+    if (!threadItem || threadItem.kind !== "pin") return null;
+    const el = placed.find((p) => p.item.id === threadItem?.id)?.element;
+    return el?.isConnected ? el : null;
   }
 
   // --- Loading -------------------------------------------------------------
@@ -1108,6 +1554,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
       session = info;
       placed = resolveAll(page.items);
       notes = page.notes;
+      done = page.done;
       if (status === "Loading…") setStatus("");
     } catch (err) {
       setStatus(
@@ -1522,6 +1969,140 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
     }
   }
 
+  // --- Threads -------------------------------------------------------------
+
+  async function openThread(item: FeedbackItem) {
+    listScroll = panel.scrollTop;
+    threadItem = item;
+    thread = null;
+    canChangeStatus = false;
+    reply = "";
+    confirmingDone = false;
+    confirmDeleteId = null;
+    focusedId = item.id;
+    mode = "thread";
+    focusReply = true;
+    setStatus("");
+    threadElement()?.scrollIntoView({ block: "center", behavior: "smooth" });
+    render();
+    panel.scrollTop = 0;
+    try {
+      const res = await fetchThread(item.id);
+      if (mode !== "thread" || threadItem?.id !== item.id) return;
+      thread = res.thread;
+      threadItem = res.thread.item;
+      canChangeStatus = res.canChangeStatus;
+    } catch (err) {
+      setStatus(
+        err instanceof Error ? err.message : "Couldn't load the conversation.",
+        "error",
+      );
+    }
+    render();
+  }
+
+  function backToList() {
+    confirmingDiscard = null;
+    confirmingDone = false;
+    threadItem = null;
+    thread = null;
+    reply = "";
+    mode = "browsing";
+    setStatus("");
+    render();
+    panel.scrollTop = listScroll;
+    const row = panel.querySelector(`[data-item="${focusedId}"]`);
+    if (row instanceof HTMLElement) row.focus({ preventScroll: true });
+  }
+
+  /** Send a reply, a status change, or both, from the open thread. */
+  async function sendThread(change: {
+    status?: "open" | "resolved";
+    needsText?: boolean;
+  }) {
+    const item = threadItem;
+    if (!session || busy || !item) return;
+    const text = reply.trim();
+    if (!text && (!change.status || change.needsText)) {
+      setStatus(
+        change.needsText
+          ? "Say what still needs changing, then reopen it."
+          : "Write a reply first.",
+        "error",
+      );
+      confirmingDone = false;
+      render();
+      return;
+    }
+    if (!session.user && !guestName.trim()) {
+      setStatus("Give your name, or sign in.", "error");
+      confirmingDone = false;
+      render();
+      return;
+    }
+    busy = true;
+    confirmingDone = false;
+    render();
+    const send = async (challenge: CaptchaChallenge | null) =>
+      postThread(session?.threadToken ?? "", {
+        itemId: item.id,
+        body: text || undefined,
+        status: change.status,
+        guestName: session?.user ? undefined : guestName.trim(),
+        captcha: await solveIfNeeded(challenge),
+      });
+    try {
+      let res: Awaited<ReturnType<typeof postThread>>;
+      try {
+        res = await send(session.user ? null : session.captcha);
+      } catch (err) {
+        // A spent or expired challenge comes back with a fresh one: try once more.
+        if (err instanceof FeedbackApiError && err.captcha) {
+          session.captcha = err.captcha;
+          res = await send(err.captcha);
+        } else {
+          throw err;
+        }
+      }
+      if (!session.user && session.captcha) {
+        session = await fetchSession().catch(() => session);
+      }
+      thread = res.thread;
+      threadItem = res.thread.item;
+      canChangeStatus = res.canChangeStatus;
+      reply = "";
+      setStatus(
+        change.status === "resolved"
+          ? "Marked done. Thank you!"
+          : change.status === "open"
+            ? "Reopened, with your reply."
+            : "Reply sent.",
+      );
+      // The lists behind the thread move on too: counts, tabs and pins.
+      void refreshLists();
+    } catch (err) {
+      setStatus(
+        err instanceof Error ? err.message : "Couldn't send that.",
+        "error",
+      );
+    } finally {
+      busy = false;
+      render();
+    }
+  }
+
+  async function refreshLists() {
+    try {
+      const page = await fetchItems(path());
+      placed = resolveAll(page.items);
+      notes = page.notes;
+      done = page.done;
+      render();
+    } catch {
+      // The thread itself is up to date; the lists catch up on the next open.
+    }
+  }
+
   // --- Open, close, cancel -------------------------------------------------
 
   /** Keep a half-written note aside while an older item is edited. */
@@ -1703,6 +2284,13 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
   }
 
   function close() {
+    // Whatever was there to see has now been seen.
+    if (session && mode !== "closed") postSeen(session.seenToken);
+    threadItem = null;
+    thread = null;
+    reply = "";
+    confirmingDone = false;
+    tab = "open";
     confirmingDiscard = null;
     editOriginal = null;
     comment = "";
@@ -1735,6 +2323,15 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
     } else if (mode === "closed") open();
     else requestClose();
   });
+
+  // Leaving the page with the panel open counts as having looked at it.
+  window.addEventListener(
+    "pagehide",
+    () => {
+      if (session && mode !== "closed") postSeen(session.seenToken);
+    },
+    { signal },
+  );
 
   // Leaving or reloading the page with unsaved work: the browser asks first.
   window.addEventListener(
@@ -1804,8 +2401,11 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
         renderLayer();
         return;
       }
-      if (confirmingDiscard) keepEditing();
-      else if (mode === "composing") requestCancel();
+      if (confirmingDone) {
+        confirmingDone = false;
+        render();
+      } else if (confirmingDiscard) keepEditing();
+      else if (mode === "composing" || mode === "thread") requestCancel();
       else if (mode === "picking") stopPointing();
       else requestClose();
     },

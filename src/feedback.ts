@@ -16,6 +16,7 @@ import {
   PATHS,
   type PageItems,
   type SessionInfo,
+  type ThreadResponse,
 } from "./shared";
 import {
   addToThread,
@@ -481,11 +482,19 @@ export const createFeedback = <R extends Request = Request>(
     if (id === null) {
       return jsonError(400, "invalid_id", "Pass ?id= with the item id.");
     }
-    const owner = ownerOf(await config.readSession(req));
+    const current = await config.readSession(req);
+    const owner = ownerOf(current);
     const thread = await threadFor(db, id, owner);
-    return thread
-      ? json({ thread })
-      : jsonError(404, "not_found", "That feedback no longer exists.");
+    if (!thread) {
+      return jsonError(404, "not_found", "That feedback no longer exists.");
+    }
+    const body: ThreadResponse = {
+      thread,
+      canChangeStatus:
+        !!current?.user?.isAdmin ||
+        (!!owner && (await isAuthor(db, id, owner)) === true),
+    };
+    return json(body);
   };
 
   /**
@@ -565,7 +574,11 @@ export const createFeedback = <R extends Request = Request>(
     if (!thread) {
       return jsonError(404, "not_found", "That feedback no longer exists.");
     }
-    return json({ thread }, 201);
+    const response: ThreadResponse = {
+      thread,
+      canChangeStatus: authored || writer.admin,
+    };
+    return json(response, 201);
   };
 
   const thread = async (req: R): Promise<Response> => {
