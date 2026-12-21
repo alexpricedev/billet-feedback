@@ -82,6 +82,6 @@ describe("browser overlay", () => {
     );
     expect(run.exitCode).toBe(0);
     // A guard against pulling in something large by accident.
-    expect(run.stdout.length).toBeLessThan(40_000);
+    expect(run.stdout.length).toBeLessThan(50_000);
   });
 });

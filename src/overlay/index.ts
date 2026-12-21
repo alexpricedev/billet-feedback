@@ -6,15 +6,20 @@
 
 import { PATHS } from "../shared";
 import { initCopyButtons } from "./copy";
+import { initInbox } from "./inbox";
 import { mountOverlay } from "./overlay";
 
 export { initCopyButtons } from "./copy";
+export { initInbox } from "./inbox";
 export { mountOverlay } from "./overlay";
 
 const boot = (): void => {
   initCopyButtons();
   // The admin list is where feedback is read, not written.
-  if (window.location.pathname === PATHS.admin) return;
+  if (window.location.pathname === PATHS.admin) {
+    initInbox();
+    return;
+  }
   mountOverlay();
 };
 

@@ -215,9 +215,23 @@ const Batch = (props: AdminPageProps): JSX.Element => (
     <span className="bf-batch-count" data-feedback-ticked aria-live="polite">
       Tick items to act on several at once.
     </span>
-    <button type="button" className="btn btn-sm" data-feedback-brief hidden>
+    <button
+      type="button"
+      className="btn btn-sm"
+      data-feedback-brief
+      data-feedback-copy="bf-brief"
+      hidden
+    >
       Copy as one agent brief
     </button>
+    <textarea
+      id="bf-brief"
+      className="bf-copy-text"
+      readOnly
+      hidden
+      rows={8}
+      aria-label="The ticked items as one agent brief"
+    />
     <button type="submit" name="status" value="resolved" className="btn btn-sm">
       Resolve ticked
     </button>
