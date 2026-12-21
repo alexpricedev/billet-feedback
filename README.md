@@ -2,7 +2,7 @@
 
 Page annotation for Billet apps running in **staging**. Reviewers click an element on the live page, pin a comment to it, and draw arrows, boxes and text labels around it. Every item is a conversation: reviewers and the site team reply under it, as with comments in a Google Doc, and reviewers see what's been done since their last visit. The feedback goes into your app's own Postgres. Platform admins work through it in an inbox at `/admin/feedback`, reply, and copy items out as instructions for an AI coding agent or as a GitHub issue body.
 
-![The feedback panel open on a Billet page: a heading boxed with an arrow and a "drop a size on tablets" label, numbered pins on the page, and three reviewers' comments in the panel](docs/hero.png)
+![The feedback panel open on a Billet page: numbered pins on the page, a "Since your last visit: 1 done, 1 new reply" banner, Open and Done tabs, and three reviewers' comments, one with a new reply from the site team](docs/hero.png)
 
 Nothing leaves the app. There's no third-party script, no second service and no token.
 
