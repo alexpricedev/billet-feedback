@@ -401,7 +401,7 @@ export const createFeedback = <R extends Request = Request>(
   // --- POST /feedback/api/items/edit ---------------------------------------
 
   /**
-   * An author changing or deleting their own item, while it is still open.
+   * An author changing or deleting their own item, while it is open and nobody has replied.
    * Signed-in authors are matched by user id; guests by their session.
    * Someone else's item, a closed one and a missing one all get the same 404.
    */
@@ -462,7 +462,7 @@ export const createFeedback = <R extends Request = Request>(
         jsonError(
           404,
           "not_found",
-          "That feedback can't be changed: it isn't yours, or it has been closed.",
+          "That feedback can't be changed: it isn't yours, it has been closed, or someone has replied to it.",
         );
 
       if (result.value.action === "delete") {

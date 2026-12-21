@@ -858,6 +858,11 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
     return li;
   };
 
+  // An author's own item can be changed until someone replies to it; the
+  // server refuses after that too.
+  const canEdit = (item: FeedbackItem): boolean =>
+    !!item.mine && !item.thread?.replies;
+
   const openPinRow = (p: Placed) => {
     const lost = !p.element?.isConnected;
     return entryRow(
@@ -868,7 +873,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
         String(p.number),
       ),
       lost ? " · Element no longer found" : "",
-      p.item.mine ? ownActions(p.item.id, () => startEdit(p), lost) : null,
+      canEdit(p.item) ? ownActions(p.item.id, () => startEdit(p), lost) : null,
     );
   };
 
@@ -877,7 +882,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
       note,
       h("span", { class: "bf-num bf-num-note", "aria-hidden": "true" }),
       ` · from ${note.path}`,
-      note.mine ? ownActions(note.id, () => startEditNote(note)) : null,
+      canEdit(note) ? ownActions(note.id, () => startEditNote(note)) : null,
     );
 
   const doneRow = (item: FeedbackItem) =>

@@ -115,7 +115,7 @@ In the panel:
   - The item's author and admins also see **Looks good, it's done** (marks it resolved, after a "Mark this done?" check if nobody has said it's fixed yet), and on a closed item **Reopen with this reply**. **Back** returns to the list where you left it.
   - Replies can't be edited or deleted.
 - Every open pinned item on the page has a numbered pin. Click a number, or the item in the list, to see that item's drawings. Only the selected item's drawings are shown, so a busy page stays readable.
-- Items you wrote have **Edit** and **Delete** buttons while they are still open. **Edit** reopens the item with its comment and drawings (a general note, just its comment); press **Save changes** when you're done. **Delete** asks twice.
+- Items you wrote have **Edit** and **Delete** buttons while they are open and nobody has replied to them. **Edit** reopens the item with its comment and drawings (a general note, just its comment); press **Save changes** when you're done. **Delete** asks twice.
 - An item whose element has gone from the page is marked "Element no longer found", with a grey pin at its last known position.
 - The **minimise** icon, next to **Close**, tucks the panel away without losing your place: a half-written comment, your drawings and the pins all stay. The button then reads **Show feedback**, or **Show feedback (draft)** if you're part way through.
 - On phones the panel is a sheet across the bottom of the screen, so the page stays visible above it.
@@ -137,7 +137,7 @@ In the panel:
   - Signed-in users comment as themselves.
   - Anyone else gives a name. The name is stored apart from the user link and always shown as "Sam (not signed in)".
   - Opening the panel is the only thing that creates a guest session. Ordinary page views never do.
-- **Authors can change their own feedback** while it is still open: edit the comment, move, add or delete drawings, or delete the item.
+- **Authors can change their own feedback** while it is open and nobody has replied: edit the comment, move, add or delete drawings, or delete the item. Once there's a reply, the comment is part of a conversation, so it stays as it was.
   - Signed-in authors are matched by user id. Guests are matched by their session, of which only a sha256 hash is stored, so they can edit from the same browser until the session ends.
   - Once an admin resolves it or marks it won't fix, it is locked. Admins only ever change status and reply, never the text.
 - **Threads.** Replies and status changes are rows in `feedback_entry`, under their item, each with its author. Changing status writes an entry too, so a thread is the item's whole history. A reply and a status change sent together land in one statement, so neither can happen without the other.

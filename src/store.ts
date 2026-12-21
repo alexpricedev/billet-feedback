@@ -206,6 +206,13 @@ export const updateOwnItem = async (
       updated_at = now()
     WHERE id = ${change.id}
       AND status = 'open'
+      -- Once someone has replied, the comment is part of a conversation:
+      -- changing it would leave the replies answering text that's gone, and
+      -- deleting it would delete the replies with it.
+      AND NOT EXISTS (
+        SELECT 1 FROM feedback_entry e
+        WHERE e.item_id = feedback_item.id AND e.kind = 'reply'
+      )
       AND (
         (${userId}::text IS NOT NULL AND user_id = ${userId})
         OR (${sessionHash}::text IS NOT NULL AND session_hash = ${sessionHash})
@@ -226,6 +233,13 @@ export const deleteOwnItem = async (
     DELETE FROM feedback_item
     WHERE id = ${id}
       AND status = 'open'
+      -- Once someone has replied, the comment is part of a conversation:
+      -- changing it would leave the replies answering text that's gone, and
+      -- deleting it would delete the replies with it.
+      AND NOT EXISTS (
+        SELECT 1 FROM feedback_entry e
+        WHERE e.item_id = feedback_item.id AND e.kind = 'reply'
+      )
       AND (
         (${userId}::text IS NOT NULL AND user_id = ${userId})
         OR (${sessionHash}::text IS NOT NULL AND session_hash = ${sessionHash})
@@ -570,7 +584,7 @@ export const listInbox = async (
         WHEN 'pins' THEN f.status = 'open' AND f.kind = 'pin'
         WHEN 'general' THEN f.status = 'open' AND f.kind = 'general'
         WHEN 'done' THEN f.status <> 'open'
-        WHEN 'replies' THEN EXISTS (
+        WHEN 'replies' THEN f.status = 'open' AND EXISTS (
           SELECT 1 FROM feedback_entry e
           WHERE e.item_id = f.id AND NOT e.by_admin
             AND (f.admin_seen_at IS NULL OR e.created_at > f.admin_seen_at)
@@ -599,7 +613,7 @@ export const inboxCounts = async (
   const [row] = (await db`
     SELECT
       count(*) FILTER (WHERE f.status = 'open')::int AS open,
-      count(*) FILTER (WHERE EXISTS (
+      count(*) FILTER (WHERE f.status = 'open' AND EXISTS (
         SELECT 1 FROM feedback_entry e
         WHERE e.item_id = f.id AND NOT e.by_admin
           AND (f.admin_seen_at IS NULL OR e.created_at > f.admin_seen_at)

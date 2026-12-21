@@ -7,13 +7,17 @@ import { down as downThreads, up as upThreads } from "../src/migration-threads";
 import {
   addToThread,
   closedItems,
+  deleteOwnItem,
+  inboxCounts,
   insertItem,
+  listInbox,
   markAdminSeen,
   markSeen,
   seenAt,
   setStatus,
   threadFor,
   threadSummaries,
+  updateOwnItem,
   viewerKey,
   withSummaries,
 } from "../src/store";
@@ -220,6 +224,41 @@ describe("threads", () => {
     const [row] =
       await db`SELECT admin_seen_at FROM feedback_item WHERE id = ${pin.id}`;
     expect(row.admin_seen_at).toBeInstanceOf(Date);
+  });
+
+  test("an author can't change or delete an item once someone has replied", async () => {
+    const owner = { userId: null, sessionHash: "h-sam" };
+    const pin = await insertItem(guarded, newFeedback(), guest);
+    // A status change alone (reopened) doesn't lock it.
+    await setStatus(guarded, pin.id, "resolved");
+    await setStatus(guarded, pin.id, "open");
+    const change = {
+      id: pin.id,
+      comment: "Changed",
+      shapes: [],
+      lastRect: null,
+    };
+    expect(await updateOwnItem(guarded, owner, change)).not.toBeNull();
+
+    await addToThread(guarded, pin.id, alex, { body: "On it." });
+    expect(await updateOwnItem(guarded, owner, change)).toBeNull();
+    expect(await deleteOwnItem(guarded, owner, pin.id)).toBe(false);
+    const thread = await threadFor(guarded, pin.id);
+    expect(thread?.entries.some((e) => e.kind === "reply")).toBe(true);
+  });
+
+  test("New replies lists only open items", async () => {
+    const open = await insertItem(guarded, newFeedback(), guest);
+    const done = await insertItem(guarded, newFeedback(), guest);
+    await markAdminSeen(guarded, open.id);
+    await markAdminSeen(guarded, done.id);
+    await Bun.sleep(5);
+    await addToThread(guarded, open.id, sam, { body: "Still wrong." });
+    // The author marking their own item done writes a non-admin entry.
+    await addToThread(guarded, done.id, sam, { status: "resolved" });
+    const rows = await listInbox(guarded, { view: "replies" });
+    expect(rows.map((r) => r.item.id)).toEqual([open.id]);
+    expect((await inboxCounts(guarded)).replies).toBe(1);
   });
 
   test("deleting an item deletes its thread", async () => {
