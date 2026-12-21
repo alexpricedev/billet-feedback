@@ -218,6 +218,15 @@ export interface ThreadSummary {
   last: ThreadEntry | null;
 }
 
+/** Up to two initials for an avatar, from a name or an email address. */
+export const initialsOf = (name: string): string =>
+  name
+    .split(/[\s@._-]+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() ?? "")
+    .join("") || "?";
+
 /** How an author is shown everywhere: guests always carry "(not signed in)". */
 export const authorLabel = (author: FeedbackAuthor): string =>
   author.verified ? author.name : `${author.name} (not signed in)`;

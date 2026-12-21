@@ -5,6 +5,7 @@ import {
   authorLabel,
   type FeedbackItem,
   type FeedbackStatus,
+  initialsOf,
   PATHS,
   STATUS_LABELS,
   type ThreadEntry,
@@ -300,12 +301,7 @@ const Message = (props: {
       className={props.team ? "bf-avatar bf-avatar-team" : "bf-avatar"}
       aria-hidden="true"
     >
-      {props.initialsOf
-        .split(/[\s@._-]+/)
-        .filter(Boolean)
-        .slice(0, 2)
-        .map((part) => part[0]?.toUpperCase() ?? "")
-        .join("") || "?"}
+      {initialsOf(props.initialsOf)}
     </span>
     <div className="bf-msg-body">
       <p className="bf-msg-meta">

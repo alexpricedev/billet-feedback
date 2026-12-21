@@ -112,7 +112,17 @@ describe("the admin inbox script", () => {
           body: init?.body as FormData,
         });
         return Response.json({
-          thread: {},
+          thread: {
+            entries: [
+              {
+                id: 9,
+                kind: "reply",
+                author: { name: "Site Editor", verified: true, admin: true },
+                body: "On it.",
+                createdAt: new Date().toISOString(),
+              },
+            ],
+          },
           canChangeStatus: true,
           agent: "agent text with the reply",
           github: "github text with the reply",
@@ -141,6 +151,10 @@ describe("the admin inbox script", () => {
     expect(sent[0]?.body.get("body")).toBe("On it.");
     expect(sent[0]?.body.get("action")).toBe("reply");
     expect(root.querySelector(".bf-thread")?.textContent).toContain("On it.");
+    // Signed as the team member who sent it, as it shows after a reload.
+    const mine = root.querySelector(".bf-thread .bf-msg:last-child");
+    expect(mine?.querySelector(".bf-avatar")?.textContent).toBe("SE");
+    expect(mine?.querySelector("strong")?.textContent).toBe("Site Editor");
     expect(textarea.value).toBe("");
     expect(form.textContent).toContain("Reply sent.");
     // The rest of the page catches up: copy texts, the row's line, its place.

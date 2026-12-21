@@ -9,6 +9,7 @@ import {
   type FeedbackItem,
   type FeedbackPosition,
   type GeneralItem,
+  initialsOf,
   isPosition,
   LIMITS,
   type NewFeedback,
@@ -1062,14 +1063,6 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
 
   // --- One item's thread ---------------------------------------------------
 
-  const initials = (name: string): string =>
-    name
-      .split(/[\s@._-]+/)
-      .filter(Boolean)
-      .slice(0, 2)
-      .map((part) => part[0]?.toUpperCase() ?? "")
-      .join("") || "?";
-
   const message = (
     author: { name: string; verified: boolean; admin?: boolean },
     mine: boolean | undefined,
@@ -1086,7 +1079,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
           class: author.admin ? "bf-avatar bf-avatar-team" : "bf-avatar",
           "aria-hidden": "true",
         },
-        initials(author.name),
+        initialsOf(author.name),
       ),
       h(
         "div",

@@ -3,6 +3,7 @@
 //
 // Text from the page goes back into the page only through textContent.
 
+import { initialsOf, type Thread } from "../shared";
 import { h } from "./dom";
 
 const INBOX = "[data-feedback-inbox]";
@@ -64,6 +65,7 @@ const updateBatch = (root: Element) => {
 
 /** What the server answers a reply sent with Accept: application/json. */
 interface ReplyAnswer {
+  thread?: Thread;
   agent?: string;
   github?: string;
   waiting?: string;
@@ -95,9 +97,12 @@ const refreshRow = (root: Element, id: string, answer: ReplyAnswer) => {
 };
 
 /** Add a reply to the thread on the page, as just sent. */
-const showReply = (root: Element, text: string) => {
+const showReply = (root: Element, text: string, answer: ReplyAnswer) => {
   const list = root.querySelector(".bf-thread");
   if (!list) return;
+  // The server's copy of the reply names who sent it, as a reload would.
+  const sent = answer.thread?.entries?.findLast((e) => e.kind === "reply");
+  const name = sent?.author.name;
   list.append(
     h(
       "li",
@@ -105,12 +110,17 @@ const showReply = (root: Element, text: string) => {
       h(
         "span",
         { class: "bf-avatar bf-avatar-team", "aria-hidden": "true" },
-        "You",
+        name ? initialsOf(name) : "You",
       ),
       h(
         "div",
         { class: "bf-msg-body" },
-        h("p", { class: "bf-msg-meta" }, h("strong", {}, "You"), " · just now"),
+        h(
+          "p",
+          { class: "bf-msg-meta" },
+          h("strong", {}, name ?? "You"),
+          " · just now",
+        ),
         h("p", { class: "bf-msg-text" }, text),
       ),
     ),
@@ -194,7 +204,7 @@ export const initInbox = (doc: Document = document): void => {
           throw new Error(body?.error?.message ?? "Couldn't send that reply.");
         }
         const answer = (await res.json().catch(() => ({}))) as ReplyAnswer;
-        showReply(root, text);
+        showReply(root, text, answer);
         const id =
           reply.querySelector<HTMLInputElement>('input[name="id"]')?.value;
         if (id) refreshRow(root, id, answer);
