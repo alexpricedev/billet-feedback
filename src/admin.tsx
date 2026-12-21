@@ -262,10 +262,14 @@ const Row = (props: { row: AdminRow; page: AdminPageProps }): JSX.Element => {
           <strong>
             {where(item)} · #{item.id}
           </strong>
-          <span className="bf-meta">{formatDate(item.lastActivityAt)}</span>
+          <span className="bf-meta" data-feedback-when>
+            {formatDate(item.lastActivityAt)}
+          </span>
         </span>
         <span className="bf-inbox-comment">{item.comment}</span>
-        <span className="bf-meta">{waitingLine(item)}</span>
+        <span className="bf-meta" data-feedback-waiting>
+          {waitingLine(item)}
+        </span>
       </a>
       {unread ? (
         <span className="bf-dot" role="img" aria-label="New" />

@@ -1,5 +1,10 @@
 import type { SQL } from "bun";
-import { type AdminPageProps, type AdminRow, inboxUrl } from "./admin";
+import {
+  type AdminPageProps,
+  type AdminRow,
+  inboxUrl,
+  waitingLine,
+} from "./admin";
 import { feedbackEnabled } from "./config";
 import { toAgentInstructions, toGitHubIssue } from "./format";
 import {
@@ -855,8 +860,19 @@ export const createFeedback = <R extends Request = Request>(
       return fail(404, "not_found", `Feedback #${id} no longer exists.`);
     }
     if (wantsJson) {
+      // The thread, and everything on the inbox page that it changes: the
+      // copy texts and the row's line, so the page needn't reload.
       const thread = await threadFor(db, id);
-      return json({ thread, canChangeStatus: true });
+      if (!thread)
+        return jsonError(404, "not_found", `Feedback #${id} no longer exists.`);
+      const [item] = await withSummaries(db, [thread.item]);
+      return json({
+        thread,
+        canChangeStatus: true,
+        agent: toAgentInstructions(thread.item, thread.entries),
+        github: toGitHubIssue(thread.item, thread.entries),
+        waiting: item ? waitingLine(item) : "",
+      });
     }
     const label = action.status
       ? STATUS_LABELS[action.status].toLowerCase()

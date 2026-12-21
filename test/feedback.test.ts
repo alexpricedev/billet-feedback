@@ -1235,6 +1235,10 @@ describe("admin replies and batches", () => {
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.thread.entries[0].body).toBe("Hi");
+    // What the inbox page needs to catch up without reloading.
+    expect(body.waiting).toBe("Waiting on Sam");
+    expect(body.agent).toContain("Conversation since");
+    expect(body.github).toContain("## Conversation");
     const bad = await feedback.handlers.adminThread(
       formPost(
         PATHS.adminThread,

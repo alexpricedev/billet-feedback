@@ -62,6 +62,38 @@ const updateBatch = (root: Element) => {
   }
 };
 
+/** What the server answers a reply sent with Accept: application/json. */
+interface ReplyAnswer {
+  agent?: string;
+  github?: string;
+  waiting?: string;
+}
+
+/**
+ * Bring the rest of the page up to date with a reply: the copy texts carry
+ * it, and the item's row says who it's waiting on and moves to the top, as
+ * the list is ordered by latest activity.
+ */
+const refreshRow = (root: Element, id: string, answer: ReplyAnswer) => {
+  const setText = (selector: string, value: string | undefined) => {
+    const area = root.querySelector<HTMLTextAreaElement>(selector);
+    if (area && typeof value === "string") area.value = value;
+  };
+  setText(`#bf-copy-agent-${id}`, answer.agent);
+  setText(`#bf-copy-github-${id}`, answer.github);
+  setText(`#bf-agent-${id}`, answer.agent);
+  const box = root.querySelector<HTMLInputElement>(
+    `input[form="bf-batch"][value="${id}"]`,
+  );
+  const row = box?.closest(".bf-inbox-row");
+  if (!row) return;
+  const waiting = row.querySelector("[data-feedback-waiting]");
+  if (waiting && answer.waiting) waiting.textContent = answer.waiting;
+  const when = row.querySelector("[data-feedback-when]");
+  if (when) when.textContent = "just now";
+  row.parentElement?.prepend(row);
+};
+
 /** Add a reply to the thread on the page, as just sent. */
 const showReply = (root: Element, text: string) => {
   const list = root.querySelector(".bf-thread");
@@ -161,7 +193,11 @@ export const initInbox = (doc: Document = document): void => {
           } | null;
           throw new Error(body?.error?.message ?? "Couldn't send that reply.");
         }
+        const answer = (await res.json().catch(() => ({}))) as ReplyAnswer;
         showReply(root, text);
+        const id =
+          reply.querySelector<HTMLInputElement>('input[name="id"]')?.value;
+        if (id) refreshRow(root, id, answer);
         if (box) box.value = "";
         say(reply, "Reply sent.");
       })

@@ -1172,6 +1172,8 @@ describe("the overlay: threads, Open and Done", () => {
   let posted: { url: string; body: Record<string, unknown> | null }[];
   let threadStatus: "open" | "resolved";
   let canChange: boolean;
+  // A closed item someone has since replied on, unseen.
+  let replyOnDone: boolean;
 
   const alexReply = {
     id: 50,
@@ -1187,6 +1189,7 @@ describe("the overlay: threads, Open and Done", () => {
     posted = [];
     threadStatus = "open";
     canChange = true;
+    replyOnDone = false;
     globalThis.fetch = mock(
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
@@ -1237,6 +1240,15 @@ describe("the overlay: threads, Open and Done", () => {
                 path: "/contact",
                 comment: "Use a different font.",
                 status: "wont_fix",
+                ...(replyOnDone
+                  ? {
+                      unseen: true,
+                      thread: {
+                        replies: 1,
+                        last: { ...alexReply, id: 70, itemId: 4 },
+                      },
+                    }
+                  : {}),
               }),
             ],
             seenAt: "2026-11-01T00:00:00.000Z",
@@ -1296,6 +1308,13 @@ describe("the overlay: threads, Open and Done", () => {
       overlay.root.querySelector(`[data-item="${id}"]`) as HTMLElement;
     return { overlay, buttonNamed, text, writeReply, row };
   };
+
+  test("the banner counts each item once, by what last happened to it", async () => {
+    replyOnDone = true;
+    const { text } = await opened();
+    // #3 was closed since; #1 and the already-closed #4 have new replies.
+    expect(text()).toContain("Since your last visit: 1 done, 2 new replies.");
+  });
 
   test("the banner, the tabs and what each item's line says", async () => {
     const { overlay, buttonNamed, text, row } = await opened();

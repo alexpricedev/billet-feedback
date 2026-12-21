@@ -111,7 +111,13 @@ describe("the admin inbox script", () => {
           accept: new Headers(init?.headers).get("accept"),
           body: init?.body as FormData,
         });
-        return Response.json({ thread: {}, canChangeStatus: true });
+        return Response.json({
+          thread: {},
+          canChangeStatus: true,
+          agent: "agent text with the reply",
+          github: "github text with the reply",
+          waiting: "Waiting on Sam",
+        });
       },
     ) as unknown as typeof fetch;
     const { root } = mountInbox();
@@ -137,6 +143,22 @@ describe("the admin inbox script", () => {
     expect(root.querySelector(".bf-thread")?.textContent).toContain("On it.");
     expect(textarea.value).toBe("");
     expect(form.textContent).toContain("Reply sent.");
+    // The rest of the page catches up: copy texts, the row's line, its place.
+    const value = (selector: string) =>
+      (document.querySelector(selector) as HTMLTextAreaElement).value;
+    expect(value("#bf-copy-agent-2")).toBe("agent text with the reply");
+    expect(value("#bf-copy-github-2")).toBe("github text with the reply");
+    expect(value("#bf-agent-2")).toBe("agent text with the reply");
+    const first = root.querySelector(".bf-inbox-row") as HTMLElement;
+    expect(
+      first.querySelector('input[type="checkbox"]')?.getAttribute("value"),
+    ).toBe("2");
+    expect(first.querySelector("[data-feedback-waiting]")?.textContent).toBe(
+      "Waiting on Sam",
+    );
+    expect(first.querySelector("[data-feedback-when]")?.textContent).toBe(
+      "just now",
+    );
   });
 
   test("resolving comes back to the next item", () => {
