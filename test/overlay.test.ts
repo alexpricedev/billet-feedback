@@ -1408,6 +1408,7 @@ describe("the overlay: threads, Open and Done", () => {
     Object.defineProperty(window.location, "assign", {
       value: assign,
       configurable: true,
+      writable: true,
     });
     try {
       (
@@ -1428,6 +1429,7 @@ describe("the overlay: threads, Open and Done", () => {
       Object.defineProperty(window.location, "assign", {
         value: realAssign,
         configurable: true,
+        writable: true,
       });
       overlay.destroy();
     }
