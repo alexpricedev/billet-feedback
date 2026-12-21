@@ -8,6 +8,10 @@ export const PATHS = {
   items: "/feedback/api/items",
   /** An author changing or deleting their own open item. */
   itemEdit: "/feedback/api/items/edit",
+  /** An item's thread: GET to read it, POST to reply or change its status. */
+  thread: "/feedback/api/thread",
+  /** POST when the panel closes: everything up to now has been seen. */
+  seen: "/feedback/api/seen",
   admin: "/admin/feedback",
   adminStatus: "/admin/feedback/status",
 } as const;
@@ -146,6 +150,8 @@ interface FeedbackItemBase {
   lastActivityAt: string;
   /** Its replies and status changes, summed up, where a list needs them. */
   thread?: ThreadSummary;
+  /** Changed by someone else since the person asking last looked. */
+  unseen?: boolean;
 }
 
 export type PinItem = FeedbackItemBase & { kind: "pin" } & PinTarget;
@@ -160,6 +166,10 @@ export interface PageItems {
   items: PinItem[];
   /** Open general notes from every page, oldest first. */
   notes: GeneralItem[];
+  /** Resolved and won't-fix items from every page, most recently closed first. */
+  done: FeedbackItem[];
+  /** When the person asking last looked at the panel, or null if never. */
+  seenAt: string | null;
 }
 
 /** Who wrote a reply or changed a status. */
@@ -173,6 +183,8 @@ interface ThreadEntryBase {
   itemId: number;
   author: EntryAuthor;
   createdAt: string;
+  /** True when the person asking wrote it. */
+  mine?: boolean;
 }
 
 /** A reply in an item's thread. */
@@ -208,6 +220,10 @@ export interface SessionInfo {
   csrfToken: string;
   /** For editing or deleting your own items. */
   editToken: string;
+  /** For replying, or marking an item done or reopening it. */
+  threadToken: string;
+  /** For noting that the panel has been looked at. */
+  seenToken: string;
   /** A proof-of-work challenge to solve before posting, or null. */
   captcha: CaptchaChallenge | null;
 }

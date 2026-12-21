@@ -132,6 +132,27 @@ const readComment = (raw: unknown, errors: Record<string, string>): string => {
   return comment;
 };
 
+/** A guest's name: absent or blank is undefined. Problems go into `errors`. */
+const readGuestName = (
+  raw: unknown,
+  errors: Record<string, string>,
+): string | undefined => {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== "string") {
+    errors.guestName = "Expected a name.";
+    return undefined;
+  }
+  const name = cleanLine(raw);
+  if (name.length > LIMITS.guestName) {
+    errors.guestName = `Keep the name under ${LIMITS.guestName} characters.`;
+    return undefined;
+  }
+  return name === "" ? undefined : name;
+};
+
+const readCaptcha = (raw: unknown): string | undefined =>
+  typeof raw === "string" && raw.length <= 2048 ? raw : undefined;
+
 /** A row id: a positive whole number Postgres' BIGSERIAL can hold. */
 export const readId = (value: unknown): number | null =>
   typeof value === "number" && Number.isSafeInteger(value) && value > 0
@@ -250,24 +271,8 @@ export const validateNewFeedback = (raw: unknown): ValidationResult => {
 
   const comment = readComment(b.comment, errors);
 
-  let guestName: string | undefined;
-  if (b.guestName !== undefined && b.guestName !== null) {
-    if (typeof b.guestName !== "string") {
-      errors.guestName = "Expected a name.";
-    } else {
-      const name = cleanLine(b.guestName);
-      if (name.length > LIMITS.guestName) {
-        errors.guestName = `Keep the name under ${LIMITS.guestName} characters.`;
-      } else if (name !== "") {
-        guestName = name;
-      }
-    }
-  }
-
-  let captcha: string | undefined;
-  if (typeof b.captcha === "string" && b.captcha.length <= 2048) {
-    captcha = b.captcha;
-  }
+  const guestName = readGuestName(b.guestName, errors);
+  const captcha = readCaptcha(b.captcha);
 
   if (Object.keys(errors).length > 0) return { ok: false, errors };
 
@@ -283,5 +288,63 @@ export const validateNewFeedback = (raw: unknown): ValidationResult => {
     value: pin
       ? { ...base, kind: "pin", ...pin }
       : { ...base, kind: "general" },
+  };
+};
+
+/** Statuses someone may set from the panel. Won't fix is the admin's call. */
+export const PANEL_STATUSES = ["open", "resolved"] as const;
+export type PanelStatus = (typeof PANEL_STATUSES)[number];
+
+export interface ThreadPost {
+  itemId: number;
+  /** A reply, cleaned; null for a status change on its own. */
+  body: string | null;
+  status: PanelStatus | null;
+  guestName?: string;
+  captcha?: string;
+}
+
+export type ThreadPostValidation =
+  | { ok: true; value: ThreadPost }
+  | { ok: false; errors: Record<string, string> };
+
+/** A reply, a status change, or both, sent from the panel. */
+export const validateThreadPost = (raw: unknown): ThreadPostValidation => {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return { ok: false, errors: { body: "Expected a JSON object." } };
+  }
+  const b = raw as Record<string, unknown>;
+  const errors: Record<string, string> = {};
+  const itemId = readId(b.itemId);
+  if (itemId === null) errors.itemId = "Expected an item id.";
+
+  let body: string | null = null;
+  if (b.body !== undefined && b.body !== null) {
+    const text = typeof b.body === "string" ? cleanText(b.body).trim() : "";
+    if (text.length > LIMITS.reply) {
+      errors.body = `Keep the reply under ${LIMITS.reply} characters.`;
+    } else if (text !== "") {
+      body = text;
+    }
+  }
+
+  let status: PanelStatus | null = null;
+  if (b.status !== undefined && b.status !== null) {
+    if ((PANEL_STATUSES as readonly unknown[]).includes(b.status)) {
+      status = b.status as PanelStatus;
+    } else {
+      errors.status = 'Expected "open" or "resolved".';
+    }
+  }
+  if (body === null && status === null && !errors.body && !errors.status) {
+    errors.body = "Write a reply.";
+  }
+
+  const guestName = readGuestName(b.guestName, errors);
+  const captcha = readCaptcha(b.captcha);
+  if (Object.keys(errors).length > 0) return { ok: false, errors };
+  return {
+    ok: true,
+    value: { itemId: itemId as number, body, status, guestName, captcha },
   };
 };

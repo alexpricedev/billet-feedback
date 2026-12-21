@@ -302,12 +302,16 @@ const entryAuthor = (row: EntryRow): EntryAuthor => {
   return { name: row.guest_name ?? "Guest", verified: false, admin: false };
 };
 
-export const toEntry = (row: EntryRow): ThreadEntry => {
+export const toEntry = (
+  row: EntryRow,
+  owner: Owner | null = null,
+): ThreadEntry => {
   const base = {
     id: Number(row.id),
     itemId: Number(row.item_id),
     author: entryAuthor(row),
     createdAt: new Date(row.created_at).toISOString(),
+    mine: isMine(row as unknown as Row, owner),
   };
   if (row.kind === "status") {
     return { ...base, kind: "status", status: row.status ?? "open" };
@@ -384,7 +388,8 @@ export const addToThread = async (
       AND id <= ${Math.max(...ids)}
     ORDER BY id
   `) as EntryRow[];
-  return entries.map(toEntry);
+  const owner: Owner = { userId, sessionHash };
+  return entries.map((row) => toEntry(row, owner));
 };
 
 /** An item and its whole thread, oldest first. Null when there's no such item. */
@@ -400,7 +405,10 @@ export const threadFor = async (
   const entries = (await db`
     SELECT * FROM feedback_entry WHERE item_id = ${itemId} ORDER BY id
   `) as EntryRow[];
-  return { item: toItem(row, owner), entries: entries.map(toEntry) };
+  return {
+    item: toItem(row, owner),
+    entries: entries.map((entry) => toEntry(entry, owner)),
+  };
 };
 
 /**
@@ -410,6 +418,7 @@ export const threadFor = async (
 export const threadSummaries = async (
   db: SQL,
   itemIds: number[],
+  owner: Owner | null = null,
 ): Promise<Map<number, ThreadSummary>> => {
   const summaries = new Map<number, ThreadSummary>();
   for (const id of itemIds) summaries.set(id, { replies: 0, last: null });
@@ -432,7 +441,7 @@ export const threadSummaries = async (
   `) as EntryRow[];
   for (const row of latest) {
     const summary = summaries.get(Number(row.item_id));
-    if (summary) summary.last = toEntry(row);
+    if (summary) summary.last = toEntry(row, owner);
   }
   return summaries;
 };
@@ -441,12 +450,29 @@ export const threadSummaries = async (
 export const withSummaries = async <T extends FeedbackItem>(
   db: SQL,
   items: T[],
+  owner: Owner | null = null,
 ): Promise<T[]> => {
   const summaries = await threadSummaries(
     db,
     items.map((i) => i.id),
+    owner,
   );
   return items.map((i) => ({ ...i, thread: summaries.get(i.id) }));
+};
+
+/**
+ * True when the person wrote the item, whatever its status: unlike `mine`,
+ * which is only for items they may still edit. Null when there's no such item.
+ */
+export const isAuthor = async (
+  db: SQL,
+  itemId: number,
+  owner: Owner,
+): Promise<boolean | null> => {
+  const [row] = (await db`
+    SELECT user_id, session_hash FROM feedback_item WHERE id = ${itemId}
+  `) as Row[];
+  return row ? isMine(row, owner) : null;
 };
 
 /** Resolved and won't-fix items from every page, most recently closed first. */

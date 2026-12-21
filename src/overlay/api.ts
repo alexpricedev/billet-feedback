@@ -66,7 +66,12 @@ export const fetchItems = async (path: string): Promise<PageItems> => {
   });
   if (!res.ok) throw await readError(res);
   const body = (await res.json()) as Partial<PageItems>;
-  return { items: body.items ?? [], notes: body.notes ?? [] };
+  return {
+    items: body.items ?? [],
+    notes: body.notes ?? [],
+    done: body.done ?? [],
+    seenAt: body.seenAt ?? null,
+  };
 };
 
 export const postItem = async (
