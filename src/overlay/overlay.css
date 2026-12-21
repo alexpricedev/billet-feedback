@@ -507,6 +507,56 @@
   font-size: 12px;
 }
 
+/* Writing a note: Send, and Point at the page. */
+.bf-send-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.bf-root .bf-point {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* "On this page" and "General", over their lists. */
+.bf-list-title {
+  margin: 4px 0 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text, #171717);
+}
+
+/* A general note's marker: a hollow ring, not a numbered pin. */
+.bf-num-note {
+  background: transparent;
+  border: 2px solid var(--text-muted, #737373);
+  width: 14px;
+  height: 14px;
+  margin: 3px 4px 0;
+}
+
+/* What the draft is pinned to, with a way to unpin it. */
+.bf-pinned {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius, 8px);
+  background: var(--accent-soft, #eef6ff);
+  border: 1px solid var(--accent-border, #b2d4ff);
+  color: var(--accent, #0070f3);
+}
+
+.bf-pinned-text {
+  flex: 1;
+  min-width: 0;
+  color: var(--text, #171717);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
 /* Admin list (/admin/feedback) */
 
 .bf-admin {

@@ -1,6 +1,9 @@
 import { beforeAll, describe, expect, test } from "bun:test";
-import { down, up } from "../src/migration";
-import { db, resetSchema } from "./helpers";
+import { down } from "../src/migration";
+import { down as downGeneral, up as upGeneral } from "../src/migration-general";
+import { insertItem, openGeneralNotes, openItemsForPath } from "../src/store";
+import { newFeedback, newGeneral } from "./fixtures";
+import { db, resetSchema, truncate } from "./helpers";
 
 // Bun's SQL query is a thenable, not a Promise, and `expect().rejects` waits
 // on it forever; read the error out directly instead.
@@ -25,6 +28,7 @@ describe("migration", () => {
     expect(indexes.map((r: { indexname: string }) => r.indexname)).toEqual([
       "feedback_item_pkey",
       "idx_feedback_item_created_at",
+      "idx_feedback_item_general_open",
       "idx_feedback_item_path_status",
       "idx_feedback_item_unnotified",
     ]);
@@ -59,6 +63,63 @@ describe("migration", () => {
     await down(db);
     const [table] = await db`SELECT to_regclass('feedback_item') AS name`;
     expect(table.name).toBeNull();
-    await up(db);
+    await resetSchema();
+  });
+});
+
+describe("general notes migration", () => {
+  beforeAll(resetSchema);
+
+  const guest = { guestName: "Sam", sessionHash: "h" };
+
+  test("a general note needs no element, and a pin still does", async () => {
+    await truncate();
+    const note = await insertItem(db, newGeneral(), guest);
+    expect(note).toMatchObject({ kind: "general", path: "/about" });
+    expect("selector" in note).toBe(false);
+    expect(
+      await failure(
+        db`INSERT INTO feedback_item (kind, path, viewport_width, comment, guest_name)
+         VALUES ('pin', '/', 1, 'x', 'Sam')`,
+      ),
+    ).toMatch(/feedback_item_pin_check/);
+    expect(
+      await failure(
+        db`INSERT INTO feedback_item (kind, path, viewport_width, comment, guest_name)
+         VALUES ('sticky', '/', 1, 'x', 'Sam')`,
+      ),
+    ).toMatch(/feedback_item_kind_check/);
+  });
+
+  test("notes show on every page; pins only on their own", async () => {
+    await truncate();
+    await insertItem(db, newFeedback({ path: "/pricing" }), guest);
+    await insertItem(db, newGeneral({ path: "/pricing" }), guest);
+    await insertItem(db, newGeneral({ path: "/about" }), guest);
+    const pins = await openItemsForPath(db, "/pricing");
+    expect(pins.map((p) => p.kind)).toEqual(["pin"]);
+    const notes = await openGeneralNotes(db);
+    expect(notes.map((n) => n.path)).toEqual(["/pricing", "/about"]);
+    expect(await openItemsForPath(db, "/about")).toEqual([]);
+  });
+
+  test("rows from before it are pins; down drops general notes and runs twice", async () => {
+    await truncate();
+    await downGeneral(db);
+    await db`
+      INSERT INTO feedback_item (path, viewport_width, selector, anchor_x, anchor_y, last_rect, comment, guest_name)
+      VALUES ('/', 1, 'body', 0, 0, '{}'::jsonb, 'old', 'Sam')`;
+    await upGeneral(db);
+    const [old] = await db`SELECT kind FROM feedback_item`;
+    expect(old.kind).toBe("pin");
+
+    await db`
+      INSERT INTO feedback_item (kind, path, viewport_width, comment, guest_name)
+      VALUES ('general', '/', 1, 'note', 'Sam')`;
+    await downGeneral(db);
+    await downGeneral(db);
+    const left = await db`SELECT comment FROM feedback_item`;
+    expect(left.map((r: { comment: string }) => r.comment)).toEqual(["old"]);
+    await resetSchema();
   });
 });

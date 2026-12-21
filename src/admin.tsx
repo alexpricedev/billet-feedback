@@ -175,7 +175,10 @@ export const FeedbackAdmin = (props: AdminPageProps): JSX.Element => (
                     <code>{item.path}</code>
                   </a>
                   <div className="bf-meta">
-                    {item.viewportWidth}px · {formatDate(item.createdAt)}
+                    {item.kind === "general"
+                      ? "General note"
+                      : `${item.viewportWidth}px`}{" "}
+                    · {formatDate(item.createdAt)}
                     {item.editedAt ? " · edited" : ""}
                   </div>
                 </td>

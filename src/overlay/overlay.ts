@@ -8,9 +8,11 @@ import {
   DEFAULT_POSITION,
   type FeedbackItem,
   type FeedbackPosition,
+  type GeneralItem,
   isPosition,
   LIMITS,
   type NewFeedback,
+  type PinItem,
   POSITION_META,
   type Rect,
   type SessionInfo,
@@ -60,11 +62,14 @@ interface Draft {
 }
 
 interface Placed {
-  item: FeedbackItem;
+  item: PinItem;
   number: number;
   element: Element | null;
 }
 
+// Browsing is also where a note is written: send it as it is for a general
+// note, or point at the page (picking) to pin it and draw (composing).
+// Composing with no draft is editing one of your own general notes.
 type Mode = "closed" | "browsing" | "picking" | "composing";
 
 export interface OverlayOptions {
@@ -89,6 +94,8 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
   let mode: Mode = "closed";
   let session: SessionInfo | null = null;
   let placed: Placed[] = [];
+  // Open general notes from every page: they aren't about one spot.
+  let notes: GeneralItem[] = [];
   let draft: Draft | null = null;
   let tool: Tool | null = null;
   let drag: { start: Point; current: Point } | null = null;
@@ -608,19 +615,18 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
   }
 
   /** Edit and Delete, on items you wrote that are still open. */
-  const ownActions = (p: Placed) => {
-    const lost = !p.element?.isConnected;
-    const confirming = confirmDeleteId === p.item.id;
-    const edit = button("Edit", () => startEdit(p), "bf-small", {
+  const ownActions = (id: number, onEdit: () => void, lost = false) => {
+    const confirming = confirmDeleteId === id;
+    const edit = button("Edit", onEdit, "bf-small", {
       disabled: lost || busy,
       title: lost ? "The element is no longer on the page" : "",
     });
     const del = button(
       confirming ? "Confirm delete" : "Delete",
       () => {
-        if (confirming) void removeItem(p.item.id);
+        if (confirming) void removeItem(id);
         else {
-          confirmDeleteId = p.item.id;
+          confirmDeleteId = id;
           renderPanel();
         }
       },
@@ -633,6 +639,91 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
     }
     return h("div", { class: "bf-own-actions" }, edit, del);
   };
+
+  /** The comment box, shared by the writing box and the compose form. */
+  const commentInput = (placeholder: string, rows: number) => {
+    const box = h("textarea", {
+      id: "bf-comment",
+      class: "bf-input bf-comment-input",
+      rows,
+      maxlength: LIMITS.comment,
+      placeholder,
+      "aria-label": "Comment",
+    });
+    box.value = comment;
+    box.addEventListener("input", () => {
+      comment = box.value;
+    });
+    if (focusComment) {
+      focusComment = false;
+      setTimeout(() => box.focus(), 0);
+    }
+    return box;
+  };
+
+  /** A guest's name, for a new item. Null for someone signed in. */
+  const guestNameField = () => {
+    if (session?.user || editingId !== null) return null;
+    const input = h("input", {
+      id: "bf-name",
+      class: "bf-input bf-input-sm",
+      type: "text",
+      maxlength: LIMITS.guestName,
+      placeholder: "Your name",
+      "aria-label": "Your name",
+      autocomplete: "name",
+    });
+    input.value = guestName;
+    input.addEventListener("input", () => {
+      guestName = input.value;
+    });
+    return section(
+      h("label", { class: "bf-section-title", for: "bf-name" }, "Your name"),
+      input,
+      h(
+        "p",
+        { class: "bf-hint" },
+        "Shown as “(not signed in)”. Sign in to comment as yourself.",
+      ),
+    );
+  };
+
+  /** "Discard your changes?", in place of a view's buttons until answered. */
+  const confirmDiscardFooter = () =>
+    h(
+      "div",
+      {
+        class: "bf-footer bf-confirm",
+        role: "alertdialog",
+        "aria-label": "Discard your changes?",
+      },
+      h("p", { class: "bf-confirm-text" }, "Discard your changes?"),
+      button("Keep editing", keepEditing, "bf-primary"),
+      button("Discard", discardChanges, "bf-danger"),
+    );
+
+  /** Lucide's "crosshair", for the buttons that point at the page. */
+  const crosshairIcon = () => {
+    const icon = s("svg", {
+      width: 16,
+      height: 16,
+      viewBox: "0 0 24 24",
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": 2,
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+      "aria-hidden": "true",
+    });
+    icon.append(s("circle", { cx: 12, cy: 12, r: 10 }));
+    for (const d of ["M22 12h-4", "M6 12H2", "M12 6V2", "M12 22v-4"]) {
+      icon.append(s("path", { d }));
+    }
+    return icon;
+  };
+
+  const listHeading = (text: string) =>
+    h("h3", { class: "bf-list-title" }, text);
 
   const browsingView = () => {
     const who = session
@@ -666,7 +757,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
             p.item.editedAt ? " · edited" : "",
             lost ? " · Element no longer found" : "",
           ),
-          p.item.mine ? ownActions(p) : null,
+          p.item.mine ? ownActions(p.item.id, () => startEdit(p), lost) : null,
         ),
       );
       li.addEventListener("click", () => {
@@ -683,27 +774,86 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
       });
       list.append(li);
     }
+    const noteList = h("ol", { class: "bf-list" });
+    for (const note of notes) {
+      const li = h(
+        "li",
+        {
+          class:
+            note.id === focusedId ? "bf-entry bf-entry-focused" : "bf-entry",
+          "data-item": note.id,
+        },
+        h("span", { class: "bf-num bf-num-note", "aria-hidden": "true" }),
+        h(
+          "div",
+          { class: "bf-entry-body" },
+          h("p", { class: "bf-entry-comment" }, note.comment),
+          h(
+            "p",
+            { class: "bf-entry-meta" },
+            authorLabel(note.author),
+            ` · from ${note.path}`,
+            note.editedAt ? " · edited" : "",
+          ),
+          note.mine ? ownActions(note.id, () => startEditNote(note)) : null,
+        ),
+      );
+      noteList.append(li);
+    }
+
     return [
-      header("Feedback on this page"),
-      who ? h("p", { class: "bf-who" }, who) : null,
-      button("Add feedback", startPicking, "bf-primary", {
-        disabled: !session,
-      }),
+      header("Feedback"),
+      who ? h("label", { class: "bf-who", for: "bf-comment" }, who) : null,
+      commentInput("A question, an idea, or something to change…", 4),
+      guestNameField(),
+      confirmingDiscard
+        ? confirmDiscardFooter()
+        : h(
+            "div",
+            { class: "bf-send-row" },
+            button(
+              busy ? "Sending…" : "Send",
+              () => void submit(),
+              "bf-primary",
+              {
+                disabled: !session || busy,
+              },
+            ),
+            pointButton(),
+          ),
+      h(
+        "p",
+        { class: "bf-hint" },
+        "Send it as it is for a general note, or point at the part of the page it’s about.",
+      ),
       statusLine(),
+      listHeading("On this page"),
       placed.length
         ? list
-        : h("p", { class: "bf-empty" }, "No open feedback on this page yet."),
+        : h("p", { class: "bf-empty" }, "Nothing pinned on this page yet."),
+      listHeading("General"),
+      notes.length
+        ? noteList
+        : h("p", { class: "bf-empty" }, "No general notes yet."),
     ];
   };
+
+  function pointButton() {
+    const b = button("Point at the page", startPicking, "bf-point", {
+      disabled: !session || busy,
+    });
+    b.prepend(crosshairIcon());
+    return b;
+  }
 
   const pickingView = () => [
     header("Add feedback"),
     h(
       "p",
       { class: "bf-hint" },
-      "Click the part of the page your feedback is about. Press Esc to cancel.",
+      "Click the part of the page your feedback is about. Press Esc to go back.",
     ),
-    button("Cancel", cancelDraft),
+    button("Back", stopPointing),
   ];
 
   const toolButton = (t: Tool, label: string) =>
@@ -721,38 +871,32 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
       },
     );
 
-  const composingView = () => {
-    const commentBox = h("textarea", {
-      id: "bf-comment",
-      class: "bf-input bf-comment-input",
-      rows: 5,
-      maxlength: LIMITS.comment,
-      placeholder: "What should change here?",
-      "aria-label": "Comment",
-    });
-    commentBox.value = comment;
-    commentBox.addEventListener("input", () => {
-      comment = commentBox.value;
-    });
-
-    const nameInput =
-      session?.user || editingId !== null
-        ? null
-        : h("input", {
-            id: "bf-name",
-            class: "bf-input bf-input-sm",
-            type: "text",
-            maxlength: LIMITS.guestName,
-            placeholder: "Your name",
-            "aria-label": "Your name",
-            autocomplete: "name",
-          });
-    if (nameInput) {
-      nameInput.value = guestName;
-      nameInput.addEventListener("input", () => {
-        guestName = nameInput.value;
-      });
+  /** A short, human name for what a draft points at. */
+  const describeTarget = (d: Draft): string => {
+    const text = d.textSnippet.trim();
+    if (text) {
+      return `“${text.length > 40 ? `${text.slice(0, 39).trimEnd()}…` : text}”`;
     }
+    return `a ${d.element.tagName.toLowerCase()} element`;
+  };
+
+  /** What the draft is pinned to, and a way to unpin it. */
+  const pinnedChip = (d: Draft) => {
+    const remove = button("Remove", unpin, "bf-small", {
+      "aria-label": "Remove the pin and keep writing",
+    });
+    return h(
+      "div",
+      { class: "bf-pinned" },
+      crosshairIcon(),
+      h("span", { class: "bf-pinned-text" }, `Pinned to ${describeTarget(d)}`),
+      editingId === null ? remove : null,
+    );
+  };
+
+  const composingView = () => {
+    const commentBox = commentInput("What should change here?", 5);
+    const nameInput = guestNameField();
 
     const toolHint =
       tool === "text"
@@ -761,68 +905,53 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
           ? "Drag on the page to draw."
           : "Pick a tool, then draw on the page.";
 
-    if (focusComment) {
-      focusComment = false;
-      setTimeout(() => commentBox.focus(), 0);
-    }
+    const title =
+      editingId === null
+        ? "Add feedback"
+        : draft
+          ? "Edit feedback"
+          : "Edit note";
 
     return [
-      header(editingId !== null ? "Edit feedback" : "Add feedback"),
-      section(
-        h(
-          "h3",
-          { class: "bf-section-title" },
-          "Draw on the page ",
-          h("span", { class: "bf-optional" }, "optional"),
-        ),
-        h(
-          "div",
-          { class: "bf-tools", role: "group", "aria-label": "Drawing tools" },
-          toolButton("arrow", "Arrow"),
-          toolButton("box", "Box"),
-          toolButton("text", "Text"),
-        ),
-        h("p", { class: "bf-hint" }, toolHint),
-        draft?.shapes.length
-          ? h(
-              "p",
-              { class: "bf-hint" },
-              "Drag a drawing to move it. Click one, then Backspace or its bin, to remove it.",
-            )
-          : null,
-      ),
+      header(title),
+      draft ? pinnedChip(draft) : null,
+      draft
+        ? section(
+            h(
+              "h3",
+              { class: "bf-section-title" },
+              "Draw on the page ",
+              h("span", { class: "bf-optional" }, "optional"),
+            ),
+            h(
+              "div",
+              {
+                class: "bf-tools",
+                role: "group",
+                "aria-label": "Drawing tools",
+              },
+              toolButton("arrow", "Arrow"),
+              toolButton("box", "Box"),
+              toolButton("text", "Text"),
+            ),
+            h("p", { class: "bf-hint" }, toolHint),
+            draft?.shapes.length
+              ? h(
+                  "p",
+                  { class: "bf-hint" },
+                  "Drag a drawing to move it. Click one, then Backspace or its bin, to remove it.",
+                )
+              : null,
+          )
+        : null,
       section(
         h("label", { class: "bf-section-title", for: "bf-comment" }, "Comment"),
         commentBox,
       ),
-      nameInput
-        ? section(
-            h(
-              "label",
-              { class: "bf-section-title", for: "bf-name" },
-              "Your name",
-            ),
-            nameInput,
-            h(
-              "p",
-              { class: "bf-hint" },
-              "Shown as “(not signed in)”. Sign in to comment as yourself.",
-            ),
-          )
-        : null,
+      nameInput,
       statusLine(),
       confirmingDiscard
-        ? h(
-            "div",
-            {
-              class: "bf-footer bf-confirm",
-              role: "alertdialog",
-              "aria-label": "Discard your changes?",
-            },
-            h("p", { class: "bf-confirm-text" }, "Discard your changes?"),
-            button("Keep editing", keepEditing, "bf-primary"),
-            button("Discard", discardChanges, "bf-danger"),
-          )
+        ? confirmDiscardFooter()
         : h(
             "div",
             { class: "bf-footer" },
@@ -844,13 +973,14 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
   };
 
   /**
-   * True when leaving now would lose something: a new draft with a comment or
-   * drawings, or an edit that differs from what was saved. A guest's name
-   * doesn't count, since it is kept for the next item anyway.
+   * True when leaving now would lose something: a note half written, a new
+   * draft with a comment or drawings, or an edit that differs from what was
+   * saved. A guest's name doesn't count, since it is kept for the next item.
    */
   function isDirty(): boolean {
-    if (mode !== "composing" || !draft) return false;
-    const shapes = JSON.stringify(draft.shapes);
+    if (mode === "browsing" || mode === "picking") return comment.trim() !== "";
+    if (mode !== "composing") return false;
+    const shapes = JSON.stringify(draft?.shapes ?? []);
     if (editOriginal) {
       return (
         comment.trim() !== editOriginal.comment.trim() ||
@@ -858,7 +988,9 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
       );
     }
     return (
-      comment.trim() !== "" || draft.shapes.length > 0 || pendingText !== null
+      comment.trim() !== "" ||
+      (draft?.shapes.length ?? 0) > 0 ||
+      pendingText !== null
     );
   }
 
@@ -911,8 +1043,8 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
       ? mode === "composing"
         ? "Show feedback (draft)"
         : "Show feedback"
-      : placed.length
-        ? `Feedback (${placed.length})`
+      : placed.length + notes.length
+        ? `Feedback (${placed.length + notes.length})`
         : "Feedback";
     if (mode === "closed") {
       clear(panel);
@@ -924,9 +1056,27 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
         : mode === "composing"
           ? composingView()
           : browsingView();
+    // Redrawing the panel replaces its fields. Someone typing when that
+    // happens (the list arriving, say) keeps their place in the comment box.
+    const active = document.activeElement;
+    const typing =
+      active instanceof HTMLTextAreaElement && panel.contains(active)
+        ? {
+            id: active.id,
+            start: active.selectionStart,
+            end: active.selectionEnd,
+          }
+        : null;
     panel.replaceChildren(
       ...view.filter((n): n is NonNullable<typeof n> => !!n),
     );
+    if (typing?.id) {
+      const box = panel.querySelector(`#${typing.id}`);
+      if (box instanceof HTMLTextAreaElement) {
+        box.focus();
+        box.setSelectionRange(typing.start, typing.end);
+      }
+    }
   };
 
   function render() {
@@ -937,7 +1087,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
 
   // --- Loading -------------------------------------------------------------
 
-  const resolveAll = (items: FeedbackItem[]): Placed[] =>
+  const resolveAll = (items: PinItem[]): Placed[] =>
     items.map((item, i) => {
       const r = resolveElement(item.selector, item.textSnippet);
       return { item, number: i + 1, element: r.found ? r.element : null };
@@ -945,12 +1095,13 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
 
   const load = async () => {
     try {
-      const [info, items] = await Promise.all([
+      const [info, page] = await Promise.all([
         session ? Promise.resolve(session) : fetchSession(),
         fetchItems(path()),
       ]);
       session = info;
-      placed = resolveAll(items);
+      placed = resolveAll(page.items);
+      notes = page.notes;
       if (status === "Loading…") setStatus("");
     } catch (err) {
       setStatus(
@@ -1260,9 +1411,13 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
     return payload;
   };
 
+  /**
+   * Send what's written: a pin when the draft points at something, otherwise
+   * a general note. Both remember the page they were written on.
+   */
   async function submit() {
     commitText();
-    if (!draft || !session || busy) return;
+    if (!session || busy) return;
     const text = comment.trim();
     if (!text) {
       setStatus("Write a comment first.", "error");
@@ -1278,9 +1433,10 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
       render();
       return;
     }
-    if (!draft.element.isConnected) {
+    const pinned = draft;
+    if (pinned && !pinned.element.isConnected) {
       setStatus(
-        "That element has gone from the page. Cancel and pick again.",
+        "That element has gone from the page. Remove the pin and point again.",
         "error",
       );
       render();
@@ -1289,19 +1445,24 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
     busy = true;
     render();
 
-    const box = documentRect(draft.element);
-    const body: NewFeedback = {
+    const base = {
       path: path(),
       viewportWidth: window.innerWidth,
-      selector: draft.selector,
-      textSnippet: draft.textSnippet,
-      anchorX: draft.anchorX,
-      anchorY: draft.anchorY,
-      shapes: draft.shapes,
-      lastRect: box,
       comment: text,
       guestName: session.user ? undefined : guestName.trim(),
     };
+    const body: NewFeedback = pinned
+      ? {
+          ...base,
+          kind: "pin",
+          selector: pinned.selector,
+          textSnippet: pinned.textSnippet,
+          anchorX: pinned.anchorX,
+          anchorY: pinned.anchorY,
+          shapes: pinned.shapes,
+          lastRect: documentRect(pinned.element),
+        }
+      : { ...base, kind: "general" };
 
     const send = async (challenge: CaptchaChallenge | null) =>
       postItem(session?.csrfToken ?? "", {
@@ -1326,16 +1487,24 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
         // Each challenge is single-use; fetch a fresh one for the next post.
         session = await fetchSession().catch(() => session);
       }
-      placed = [
-        ...placed,
-        { item: saved, number: placed.length + 1, element: draft.element },
-      ];
+      if (saved.kind === "pin" && pinned) {
+        placed = [
+          ...placed,
+          { item: saved, number: placed.length + 1, element: pinned.element },
+        ];
+      } else if (saved.kind === "general") {
+        notes = [...notes, saved];
+      }
       draft = null;
       tool = null;
       comment = "";
       focusedId = saved.id;
       mode = "browsing";
-      setStatus("Thanks, your feedback was saved.");
+      setStatus(
+        saved.kind === "general"
+          ? "Thanks, your note was saved."
+          : "Thanks, your feedback was saved.",
+      );
     } catch (err) {
       setStatus(
         err instanceof Error ? err.message : "Couldn't send that feedback.",
@@ -1379,22 +1548,45 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
     render();
   }
 
+  /** Open one of your own general notes to change its words. */
+  function startEditNote(note: GeneralItem) {
+    selected = null;
+    hideTextEditor();
+    stopPicking();
+    editingId = note.id;
+    confirmDeleteId = null;
+    focusedId = note.id;
+    draft = null;
+    comment = note.comment;
+    editOriginal = { comment: note.comment, shapes: "[]" };
+    tool = null;
+    mode = "composing";
+    minimised = false;
+    focusComment = true;
+    setStatus("");
+    render();
+  }
+
   async function saveEdit(id: number, text: string) {
-    if (!draft || !session) return;
+    if (!session) return;
     busy = true;
     render();
     try {
       const saved = await editItem(session.editToken, {
         id,
         comment: text,
-        shapes: draft.shapes,
-        lastRect: draft.element.isConnected
+        shapes: draft?.shapes ?? [],
+        lastRect: draft?.element.isConnected
           ? documentRect(draft.element)
           : null,
       });
-      placed = placed.map((p) =>
-        p.item.id === id ? { ...p, item: saved } : p,
-      );
+      if (saved.kind === "pin") {
+        placed = placed.map((p) =>
+          p.item.id === id ? { ...p, item: saved } : p,
+        );
+      } else {
+        notes = notes.map((n) => (n.id === id ? saved : n));
+      }
       editingId = null;
       editOriginal = null;
       draft = null;
@@ -1424,6 +1616,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
       placed = placed
         .filter((p) => p.item.id !== id)
         .map((p, i) => ({ ...p, number: i + 1 }));
+      notes = notes.filter((n) => n.id !== id);
       if (focusedId === id) focusedId = null;
       setStatus("Deleted.");
     } catch (err) {
@@ -1455,6 +1648,29 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
     render();
   }
 
+  /** Back from pointing to writing, keeping what was written. */
+  function stopPointing() {
+    stopPicking();
+    draft = null;
+    mode = "browsing";
+    focusComment = true;
+    setStatus("");
+    render();
+  }
+
+  /** Drop the pin and its drawings, and go back to writing a general note. */
+  function unpin() {
+    selected = null;
+    hideTextEditor();
+    draft = null;
+    tool = null;
+    drag = null;
+    mode = "browsing";
+    focusComment = true;
+    setStatus("");
+    render();
+  }
+
   /** Tuck the panel away. The draft, the tool and the pins all stay. */
   function minimise() {
     minimised = true;
@@ -1481,6 +1697,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
   const open = () => {
     minimised = false;
     mode = "browsing";
+    focusComment = true;
     setStatus("Loading…");
     render();
     void load();
@@ -1564,8 +1781,8 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
       }
       if (confirmingDiscard) keepEditing();
       else if (mode === "composing") requestCancel();
-      else if (mode === "picking") cancelDraft();
-      else close();
+      else if (mode === "picking") stopPointing();
+      else requestClose();
     },
     { signal },
   );

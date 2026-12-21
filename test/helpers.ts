@@ -1,6 +1,7 @@
 import { SQL } from "bun";
 import { down, up } from "../src/migration";
 import { up as upDigest } from "../src/migration-digest";
+import { up as upGeneral } from "../src/migration-general";
 
 // resetSchema drops and recreates the table, so the tests refuse to run against
 // anything but a throwaway database. Put the URL in .env.test.
@@ -54,6 +55,7 @@ export const resetSchema = async (): Promise<void> => {
   await down(db);
   await up(db);
   await upDigest(db);
+  await upGeneral(db);
 };
 
 export const truncate = async (): Promise<void> => {

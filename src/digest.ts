@@ -98,6 +98,10 @@ const preview = (comment: string): string => {
     : flat;
 };
 
+/** Marks a general note, which is filed under the page it was written on. */
+const generalTag = (item: FeedbackItem): string =>
+  item.kind === "general" ? " (general note)" : "";
+
 // Subjects are one line: a newline in one could inject a header.
 const oneLine = (value: string): string => value.replace(/[\r\n]+/g, " ");
 
@@ -144,7 +148,7 @@ export const renderDigest = (
       `${path} (${group.length})`,
       ...group.map(
         (item) =>
-          `  #${item.id} ${authorLabel(item.author)}: ${preview(item.comment)}`,
+          `  #${item.id} ${authorLabel(item.author)}${generalTag(item)}: ${preview(item.comment)}`,
       ),
       `  ${pathUrl(options.adminUrl, path)}`,
       "",
@@ -166,7 +170,7 @@ ${groups
 ${group
   .map(
     (item) =>
-      `<li style="margin-bottom:8px"><strong>#${item.id} ${escapeHtml(authorLabel(item.author))}</strong><br>${escapeHtml(preview(item.comment))}</li>`,
+      `<li style="margin-bottom:8px"><strong>#${item.id} ${escapeHtml(authorLabel(item.author))}</strong>${escapeHtml(generalTag(item))}<br>${escapeHtml(preview(item.comment))}</li>`,
   )
   .join("\n")}
 </ul>`,

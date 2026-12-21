@@ -42,12 +42,23 @@ export {
   CSRF_HEADER,
   type FeedbackAuthor,
   type FeedbackItem,
+  type FeedbackKind,
   type FeedbackStatus,
+  type GeneralItem,
+  KINDS,
   LIMITS,
   type NewFeedback,
   PATHS,
+  type PageItems,
+  type PinItem,
+  type PinTarget,
   type Rect,
   type Shape,
   STATUSES,
 } from "./shared";
-export { listItems, openItemsForPath, setStatus } from "./store";
+export {
+  listItems,
+  openGeneralNotes,
+  openItemsForPath,
+  setStatus,
+} from "./store";

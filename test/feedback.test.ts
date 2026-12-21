@@ -7,7 +7,7 @@ import {
 } from "../src/feedback";
 import { PATHS } from "../src/shared";
 import { setStatus } from "../src/store";
-import { newFeedback } from "./fixtures";
+import { newFeedback, newGeneral } from "./fixtures";
 import { db, guarded, resetSchema, truncate } from "./helpers";
 
 // Sessions are named by an `x-session` header in these tests. Known names:
@@ -391,6 +391,40 @@ describe("handlers", () => {
       );
       expect(res.status).toBe(400);
     });
+
+    test("general notes from every page come with any page's pins", async () => {
+      const { feedback } = setup();
+      await feedback.handlers.items(post("alex", newFeedback()));
+      const created = await feedback.handlers.items(
+        post("alex", newGeneral({ path: "/about" })),
+      );
+      expect(created.status).toBe(201);
+      expect((await created.json()).item).toMatchObject({
+        kind: "general",
+        path: "/about",
+      });
+      await feedback.handlers.items(
+        post("guest", newGeneral({ path: "/", guestName: "Sam" })),
+      );
+      await setStatus(guarded, 3, "resolved");
+
+      const res = await feedback.handlers.items(
+        get(`${PATHS.items}?path=/pricing`, "alex"),
+      );
+      const { items, notes } = await res.json();
+      expect(items.map((i: { kind: string }) => i.kind)).toEqual(["pin"]);
+      expect(notes).toEqual([
+        expect.objectContaining({ id: 2, path: "/about", mine: true }),
+      ]);
+      // The page a note was written on is kept, and nothing about an element.
+      const [, row] = await rows();
+      expect(row).toMatchObject({
+        kind: "general",
+        path: "/about",
+        selector: null,
+        last_rect: null,
+      });
+    });
   });
 
   describe("authors editing their own items", () => {
@@ -448,6 +482,27 @@ describe("handlers", () => {
       const [row] = await rows();
       expect(row.comment).toBe("Changed my mind");
       expect(row.edited_at).not.toBeNull();
+    });
+
+    test("editing a general note changes its words and never adds drawings", async () => {
+      const { feedback } = setup();
+      await feedback.handlers.items(post("alex", newGeneral()));
+      const res = await feedback.handlers.itemEdit(
+        editPost("alex", {
+          ...update(1),
+          lastRect: { x: 0, y: 0, width: 1, height: 1 },
+        }),
+      );
+      expect(res.status).toBe(200);
+      const { item } = await res.json();
+      expect(item).toMatchObject({
+        kind: "general",
+        comment: "Changed my mind",
+      });
+      expect(item.shapes).toBeUndefined();
+      const [row] = await rows();
+      expect(row.shapes).toEqual([]);
+      expect(row.last_rect).toBeNull();
     });
 
     test("a guest edits from the same session, and nobody else can", async () => {

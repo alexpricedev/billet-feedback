@@ -59,12 +59,13 @@ tickets to GitHub automatically.
 - **Exports**:
   - `.`: `createFeedback`, `createDigest`, the copy formats and the types
   - `./migration`: `up` and `down`
+  - `./migration-general`: `up` and `down` for general notes (required, step 1)
   - `./migration-digest`: `up` and `down` for the digest's `notified_at` column (optional, step 8)
   - `./config`: `feedbackEnabled`, `feedbackEnvProblem`, `feedbackPosition` and `POSITION_META`, with no server imports
   - `./admin`: the `FeedbackAdmin` Preact component
   - `./overlay`: the browser entry. It mounts itself; `mountOverlay()` returns `destroy()` for tests
   - `./overlay.css`
-- **Table**: `feedback_item`, created by the package's migration. The optional digest migration adds a column to it. Neither alters any other table.
+- **Table**: `feedback_item`, created by the package's migration. The general-notes migration adds a `kind` column (`pin` or `general`) and lets a general note leave the element columns empty; the optional digest migration adds `notified_at`. None of them alters any other table.
 - **Routes**:
   - `GET /feedback/api/session`
   - `GET` and `POST /feedback/api/items`
@@ -75,14 +76,21 @@ tickets to GitHub automatically.
   All of them answer 404 while the flag is off.
 - **Side effects**: none at import. The overlay bundle only reaches a page when the flag is on. The digest runs only once the fork adds `feedbackDigest.job` to core's `JOBS`.
 - **Verify the install**:
-  1. With `FEEDBACK_ENABLED=true`, open any page and click **Feedback**, then **Add feedback**.
-  2. Click an element, write a comment and send it.
-  3. Check that `SELECT path, selector, comment FROM feedback_item` shows the row.
+  1. With `FEEDBACK_ENABLED=true`, open any page and click **Feedback**.
+  2. Write a comment and press **Send**: that's a general note.
+  3. Write another, press **Point at the page**, click an element and press **Send feedback**.
+  4. Check that `SELECT kind, path, selector, comment FROM feedback_item` shows a `general` row with no selector and a `pin` row with one.
 
 ## Leaving feedback
 
-1. Click **Feedback**, then **Add feedback**, then the part of the page your feedback is about. The element is outlined and a pin marks where you clicked.
-2. The panel then has one section per step: **Draw on the page** (optional), **Comment**, and **Your name** if you're not signed in. **Send feedback** and **Cancel** stay pinned to the bottom of the panel.
+Click **Feedback**. The panel opens on a text box, ready to type into, like starting a document.
+
+**A general note** is a question or a point that isn't about one spot on the page: "Can we add an FAQ page?", "Who signs off the copy?". Write it and press **Send**. Line breaks are kept. It remembers the page you were on when you wrote it, and it shows under **General** in the panel on every page, with "from /that-page" beside it.
+
+**Feedback about something on the page:**
+
+1. Write your comment, then press **Point at the page**, and click the part of the page it's about. The element is outlined and a pin marks where you clicked. **Back** (or **Esc**) returns to writing without losing what you wrote.
+2. The panel says what it's pinned to, with **Remove** to unpin it and carry on as a general note. Below that: **Draw on the page** (optional), **Comment**, and **Your name** if you're not signed in. **Send feedback** and **Cancel** stay pinned to the bottom of the panel.
 3. Draw on the page if it helps:
    - **Arrow** or **Box**: drag on the page.
    - **Text**: click where the label should go, then type. **Enter** keeps it and **Esc** drops it. Every label sits in a small box of its own.
@@ -92,17 +100,18 @@ tickets to GitHub automatically.
    - **Resize:** drag the round grips on a selected arrow's ends or a selected box's corners.
    - **Delete:** press **Backspace**, **Delete** or the selected drawing's bin.
    - **Deselect:** click anywhere else, or press **Esc**.
-5. Write your comment. If you're not signed in, add your name; it is shown as "Your name (not signed in)".
+5. If you're not signed in, add your name; it is shown as "Your name (not signed in)".
 6. Press **Send feedback**.
 
 While you're adding or editing feedback, the page itself is frozen: its links, buttons and forms don't respond, so a stray click can't navigate away. Scrolling still works.
 
-**Unsaved work is never thrown away without asking.** **Close**, **Cancel** or **Esc** with unsaved changes asks "Discard your changes?" first, and **Esc** again means keep editing. Leaving or reloading the page brings up the browser's own "Leave site?" prompt. An empty draft closes without asking.
+**Unsaved work is never thrown away without asking.** **Close**, **Cancel** or **Esc** with unsaved changes, a half-written general note included, asks "Discard your changes?" first, and **Esc** again means keep editing. Leaving or reloading the page brings up the browser's own "Leave site?" prompt. An empty draft closes without asking.
 
 In the panel:
 
-- Every open item on the page has a numbered pin. Click a number, or the item in the list, to see that item's drawings. Only the selected item's drawings are shown, so a busy page stays readable.
-- Items you wrote have **Edit** and **Delete** buttons while they are still open. **Edit** reopens the item with its comment and drawings; press **Save changes** when you're done. **Delete** asks twice.
+- **On this page** lists the page's pinned items; **General** lists the open general notes from every page. The **Feedback** button counts both.
+- Every open pinned item on the page has a numbered pin. Click a number, or the item in the list, to see that item's drawings. Only the selected item's drawings are shown, so a busy page stays readable.
+- Items you wrote have **Edit** and **Delete** buttons while they are still open. **Edit** reopens the item with its comment and drawings (a general note, just its comment); press **Save changes** when you're done. **Delete** asks twice.
 - An item whose element has gone from the page is marked "Element no longer found", with a grey pin at its last known position.
 - The **minimise** icon, next to **Close**, tucks the panel away without losing your place: a half-written comment, your drawings and the pins all stay. The button then reads **Show feedback**, or **Show feedback (draft)** if you're part way through.
 - On phones the panel is a sheet across the bottom of the screen, so the page stays visible above it.
@@ -174,12 +183,21 @@ bun add @alexpricedev/billet-feedback
 
 To use an unreleased commit, install the git tag instead: `bun add github:alexpricedev/billet-feedback#v0.1.0`.
 
-Add a migration file that re-exports the package's migration. Number it after your last one:
+Add two migration files that re-export the package's migrations. Number them after your last one:
 
 ```ts
 // src/server/database/migrations/010_create_feedback.ts
 export { down, up } from "@alexpricedev/billet-feedback/migration";
 ```
+
+```ts
+// src/server/database/migrations/011_feedback_general_notes.ts
+export { down, up } from "@alexpricedev/billet-feedback/migration-general";
+```
+
+The second adds general notes: feedback that isn't about one spot on the page. It adds `feedback_item.kind` and lets a general note leave the element columns empty. Its `down` deletes every general note, because those columns can't be required again while any exist.
+
+**Upgrading from 0.2.x:** add only the general-notes migration, numbered after your last one; the package won't run without it. A container still running the old version when it runs can fail feedback requests with "cached plan must not change result type" until that container is replaced: a few seconds in a normal rolling deploy.
 
 `feedback_item.user_id` is your user id stored as text, with no foreign key. That lets the migration run on any fork, and dropping the table can't touch account data. A signed-in author's label (their email, below) is copied onto the row when they post.
 
@@ -407,10 +425,10 @@ Once a day, at 17:00 UK time by default, the app emails a list of the feedback t
 
 This step needs **Billet 7.5.0 or later**, for `EmailService.send` and the `JOBS` list in `src/server/services/jobs.ts`. Steps 1 to 7 don't, so on an older core leave the digest out until you update.
 
-**Add the migration.** It adds a `notified_at` column to `feedback_item`, and marks every existing item as sent so the first digest isn't the whole backlog. Number it after the one from step 1. A container still running the old version when it runs can fail feedback requests with "cached plan must not change result type" until that container is replaced: a few seconds in a normal rolling deploy.
+**Add the migration.** It adds a `notified_at` column to `feedback_item`, and marks every existing item as sent so the first digest isn't the whole backlog. Number it after the ones from step 1. A container still running the old version when it runs can fail feedback requests with "cached plan must not change result type" until that container is replaced: a few seconds in a normal rolling deploy.
 
 ```ts
-// src/server/database/migrations/011_feedback_digest.ts
+// src/server/database/migrations/012_feedback_digest.ts
 export { down, up } from "@alexpricedev/billet-feedback/migration-digest";
 ```
 

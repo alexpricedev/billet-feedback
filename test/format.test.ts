@@ -7,7 +7,7 @@ import {
   toAgentInstructions,
   toGitHubIssue,
 } from "../src/format";
-import { item } from "./fixtures";
+import { generalItem, item } from "./fixtures";
 
 describe("fence", () => {
   test("uses three backticks by default", () => {
@@ -100,5 +100,30 @@ describe("toGitHubIssue", () => {
     expect(body).toContain(
       "**Reported by:** octocat img src=x (not signed in)",
     );
+  });
+});
+
+describe("general notes", () => {
+  test("agent text says where it was written and has no element", () => {
+    const text = toAgentInstructions(generalItem());
+    expect(text).toStartWith(
+      "Feedback #13: a general note, written on /about (open)",
+    );
+    expect(text).toContain("isn't about one spot on the page");
+    expect(text).not.toContain("selector");
+    expect(text).toContain(
+      "```text\nCan we add an FAQ page before launch?\n\nNo rush.\n```",
+    );
+  });
+
+  test("a GitHub ticket names it a general note from its page", () => {
+    const note = generalItem();
+    expect(githubIssueTitle(note)).toBe(
+      "Feedback #13: general note from /about",
+    );
+    const body = toGitHubIssue(note);
+    expect(body).toContain("**Written on:** `/about` (a general note");
+    expect(body).not.toContain("How to find the element");
+    expect(body).toContain("## Comment");
   });
 });

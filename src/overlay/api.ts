@@ -7,6 +7,7 @@ import {
   type FeedbackItem,
   type NewFeedback,
   PATHS,
+  type PageItems,
   type Rect,
   type SessionInfo,
   type Shape,
@@ -57,13 +58,15 @@ export const fetchSession = async (): Promise<SessionInfo> => {
   return (await res.json()) as SessionInfo;
 };
 
-export const fetchItems = async (path: string): Promise<FeedbackItem[]> => {
+/** The page's open pins, and the open general notes from every page. */
+export const fetchItems = async (path: string): Promise<PageItems> => {
   const res = await fetch(`${PATHS.items}?path=${encodeURIComponent(path)}`, {
     credentials: "same-origin",
     headers: { Accept: "application/json" },
   });
   if (!res.ok) throw await readError(res);
-  return ((await res.json()) as { items: FeedbackItem[] }).items;
+  const body = (await res.json()) as Partial<PageItems>;
+  return { items: body.items ?? [], notes: body.notes ?? [] };
 };
 
 export const postItem = async (

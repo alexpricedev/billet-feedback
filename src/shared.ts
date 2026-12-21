@@ -80,10 +80,16 @@ export interface Rect {
   height: number;
 }
 
-/** What the overlay sends to create an item. */
-export interface NewFeedback {
-  path: string;
-  viewportWidth: number;
+/**
+ * What an item is about. A pin points at one element on its page, and may have
+ * drawings around it. A general note is a question or a point that isn't about
+ * any one spot: it keeps the page it was written on, and nothing else.
+ */
+export const KINDS = ["pin", "general"] as const;
+export type FeedbackKind = (typeof KINDS)[number];
+
+/** Where a pin points. A general note has none of this. */
+export interface PinTarget {
   selector: string;
   textSnippet: string;
   /** The click point, as a fraction (0–1) of the element's width and height. */
@@ -91,12 +97,26 @@ export interface NewFeedback {
   anchorY: number;
   shapes: Shape[];
   lastRect: Rect;
+}
+
+interface NewFeedbackBase {
+  /** The page it was written on. */
+  path: string;
+  viewportWidth: number;
   comment: string;
   /** Only for someone not signed in. Shown as unverified. */
   guestName?: string;
   /** The solved proof-of-work payload, when the app has the captcha on. */
   captcha?: string;
 }
+
+/**
+ * What the overlay sends to create an item. A body with no `kind` is a pin,
+ * as every body was before general notes.
+ */
+export type NewFeedback =
+  | (NewFeedbackBase & { kind?: "pin" } & PinTarget)
+  | (NewFeedbackBase & { kind: "general" });
 
 export interface FeedbackAuthor {
   /** A signed-in user's label (from the fork), or the name a guest typed. */
@@ -105,17 +125,11 @@ export interface FeedbackAuthor {
   verified: boolean;
 }
 
-/** An item as the API and the admin list see it. */
-export interface FeedbackItem {
+interface FeedbackItemBase {
   id: number;
+  /** The page it was written on: for a general note, context only. */
   path: string;
   viewportWidth: number;
-  selector: string;
-  textSnippet: string;
-  anchorX: number;
-  anchorY: number;
-  shapes: Shape[];
-  lastRect: Rect;
   comment: string;
   author: FeedbackAuthor;
   status: FeedbackStatus;
@@ -125,6 +139,20 @@ export interface FeedbackItem {
   editedAt: string | null;
   /** True when the person asking wrote it and may still edit it. */
   mine?: boolean;
+}
+
+export type PinItem = FeedbackItemBase & { kind: "pin" } & PinTarget;
+export type GeneralItem = FeedbackItemBase & { kind: "general" };
+
+/** An item as the API and the admin list see it. */
+export type FeedbackItem = PinItem | GeneralItem;
+
+/** What `GET /feedback/api/items` answers. */
+export interface PageItems {
+  /** Open pins on the page asked about, oldest first. */
+  items: PinItem[];
+  /** Open general notes from every page, oldest first. */
+  notes: GeneralItem[];
 }
 
 /** How an author is shown everywhere: guests always carry "(not signed in)". */
