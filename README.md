@@ -1,6 +1,6 @@
 # @alexpricedev/billet-feedback
 
-Page annotation for Billet apps running in **staging**. Reviewers click an element on the live page, pin a comment to it, and draw arrows, boxes and text labels around it. The feedback goes into your app's own Postgres. Platform admins work through it at `/admin/feedback` and copy each item out as instructions for an AI coding agent or as a GitHub issue body.
+Page annotation for Billet apps running in **staging**. Reviewers click an element on the live page, pin a comment to it, and draw arrows, boxes and text labels around it. Every item is a conversation: reviewers and the site team reply under it, as with comments in a Google Doc, and reviewers see what's been done since their last visit. The feedback goes into your app's own Postgres. Platform admins work through it in an inbox at `/admin/feedback`, reply, and copy items out as instructions for an AI coding agent or as a GitHub issue body.
 
 ![The feedback panel open on a Billet page: a heading boxed with an arrow and a "drop a size on tablets" label, numbered pins on the page, and three reviewers' comments in the panel](docs/hero.png)
 
@@ -60,17 +60,21 @@ tickets to GitHub automatically.
   - `.`: `createFeedback`, `createDigest`, the copy formats and the types
   - `./migration`: `up` and `down`
   - `./migration-general`: `up` and `down` for general notes (required, step 1)
+  - `./migration-threads`: `up` and `down` for replies and status history (required, step 1)
   - `./migration-digest`: `up` and `down` for the digest's `notified_at` column (optional, step 8)
   - `./config`: `feedbackEnabled`, `feedbackEnvProblem`, `feedbackPosition` and `POSITION_META`, with no server imports
   - `./admin`: the `FeedbackAdmin` Preact component
   - `./overlay`: the browser entry. It mounts itself; `mountOverlay()` returns `destroy()` for tests
   - `./overlay.css`
-- **Table**: `feedback_item`, created by the package's migration. The general-notes migration adds a `kind` column (`pin` or `general`) and lets a general note leave the element columns empty; the optional digest migration adds `notified_at`. None of them alters any other table.
+- **Tables**: `feedback_item`, created by the package's first migration. The general-notes migration adds a `kind` column (`pin` or `general`) and lets a general note leave the element columns empty. The threads migration adds `feedback_entry` (replies and status changes) and `feedback_seen` (when each person last looked), plus three columns on `feedback_item`. The optional digest migration adds `notified_at`. None of them alters any table the package didn't create.
 - **Routes**:
   - `GET /feedback/api/session`
   - `GET` and `POST /feedback/api/items`
   - `POST /feedback/api/items/edit` (an author changing or deleting their own item)
+  - `GET` and `POST /feedback/api/thread` (read an item's thread; reply, mark it done or reopen it)
+  - `POST /feedback/api/seen` (the panel closing: everything so far has been seen)
   - `GET /admin/feedback`
+  - `POST /admin/feedback/thread` (an admin's reply and/or status change)
   - `POST /admin/feedback/status`
   
   All of them answer 404 while the flag is off.
@@ -80,6 +84,7 @@ tickets to GitHub automatically.
   2. Write a comment and press **Send**: that's a general note.
   3. Write another, press **Point at the page**, click an element and press **Send feedback**.
   4. Check that `SELECT kind, path, selector, comment FROM feedback_item` shows a `general` row with no selector and a `pin` row with one.
+  5. Click the general note in the panel, write a reply and send it. Check that `SELECT kind, body FROM feedback_entry` shows a `reply` row.
 
 ## Leaving feedback
 
@@ -140,8 +145,8 @@ In the panel:
 - **Authors can change their own feedback** while it is open and nobody has replied: edit the comment, move, add or delete drawings, or delete the item. Once there's a reply, the comment is part of a conversation, so it stays as it was.
   - Signed-in authors are matched by user id. Guests are matched by their session, of which only a sha256 hash is stored, so they can edit from the same browser until the session ends.
   - Once an admin resolves it or marks it won't fix, it is locked. Admins only ever change status and reply, never the text.
+  - Edited items say so, in the panel, the admin inbox and both copy formats.
 - **Threads.** Replies and status changes are rows in `feedback_entry`, under their item, each with its author. Changing status writes an entry too, so a thread is the item's whole history. A reply and a status change sent together land in one statement, so neither can happen without the other.
-  - Edited items say so, in the panel, the admin list and both copy formats.
 - **What protects the writes.** A new item's POST checks, in order:
   1. the fork's rate limit
   2. Billet's `checkCsrf` (Origin, session and a path-bound token)
@@ -149,7 +154,9 @@ In the panel:
   4. strict validation of every field
   5. Billet's proof-of-work captcha, for guests when `CAPTCHA_ENABLED=true`
 
-  An edit or delete goes through the same first four checks with its own token, then must match the author. Someone else's item, a closed one and a missing one all get the same 404.
+  An edit or delete goes through the same first four checks with its own token, then must match the author. Someone else's item, a closed one, one with replies and a missing one all get the same 404.
+
+  A reply in the panel goes through the same five checks with its own token; a guest gives their name, as for a new item. Only the item's author or an admin may mark it done or reopen it; anyone else gets a 403. The admin's reply and status forms check for a platform admin first, then CSRF. `/feedback/api/seen` checks CSRF too.
 - **Untrusted text stays text.**
   - The overlay writes comments and names with `textContent` only. A test fails the build if `innerHTML` or anything like it appears in the overlay.
   - The admin list is rendered by Preact, which escapes everything.
@@ -186,9 +193,9 @@ Once your core is on 7.3.0 or later, carry on with [step 1](#1-install-and-add-t
 bun add @alexpricedev/billet-feedback
 ```
 
-To use an unreleased commit, install the git tag instead: `bun add github:alexpricedev/billet-feedback#v0.1.0`.
+To install straight from GitHub instead, name a tag or a commit: `bun add github:alexpricedev/billet-feedback#<tag-or-commit>`.
 
-Add two migration files that re-export the package's migrations. Number them after your last one:
+Add three migration files that re-export the package's migrations, numbered after your last one. The numbers below are examples:
 
 ```ts
 // src/server/database/migrations/010_create_feedback.ts
@@ -200,20 +207,17 @@ export { down, up } from "@alexpricedev/billet-feedback/migration";
 export { down, up } from "@alexpricedev/billet-feedback/migration-general";
 ```
 
-The second adds general notes: feedback that isn't about one spot on the page. It adds `feedback_item.kind` and lets a general note leave the element columns empty. Its `down` deletes every general note, because those columns can't be required again while any exist.
-
-Then the third, for threads. It doesn't depend on the digest's migration (step 8), so number it after your last one, whichever that is:
-
 ```ts
-// src/server/database/migrations/013_feedback_threads.ts
+// src/server/database/migrations/012_feedback_threads.ts
 export { down, up } from "@alexpricedev/billet-feedback/migration-threads";
 ```
 
-It adds `feedback_entry` (replies and status changes), `feedback_seen` (when each person last looked at the panel), and `closed_at`, `last_activity_at` and `admin_seen_at` on `feedback_item`. Its `down` drops all three, with every reply.
+- The second adds general notes: feedback that isn't about one spot on the page. It adds `feedback_item.kind` and lets a general note leave the element columns empty. Its `down` deletes every general note, because those columns can't be required again while any exist.
+- The third adds threads: `feedback_entry` (replies and status changes), `feedback_seen` (when each person last looked at the panel), and `closed_at`, `last_activity_at` and `admin_seen_at` on `feedback_item`. Its `down` drops them all, with every reply.
 
-**Upgrading from 0.3.x:** add only the threads migration, numbered after your last one; the package won't run without it.
+The digest's migration (step 8) is separate and optional. The threads migration doesn't depend on it, so the two can go in either order.
 
-**Upgrading from 0.2.x:** add the general-notes migration and then the threads one, numbered after your last one; the package won't run without it. A container still running the old version when it runs can fail feedback requests with "cached plan must not change result type" until that container is replaced: a few seconds in a normal rolling deploy.
+**Upgrading from 0.2.x:** add the general-notes migration and then the threads one, numbered after your last one; the package won't run without them. A container still running the old version when it runs can fail feedback requests with "cached plan must not change result type" until that container is replaced: a few seconds in a normal rolling deploy.
 
 `feedback_item.user_id` is your user id stored as text, with no foreign key. That lets the migration run on any fork, and dropping the table can't touch account data. A signed-in author's label (their email, below) is copied onto the row when they post.
 
@@ -339,7 +343,7 @@ export const renderFeedbackAdmin = async (
     <Layout title="Feedback" name="admin" noindex user={ctx?.user ?? null} csrfToken={csrfToken}>
       <PageHeader
         title="Feedback"
-        description="What reviewers have pinned to pages on this staging site."
+        description="Feedback and conversations from reviewers on this staging site."
       />
       {message.text && message.type && (
         <Flash tone={toneForMessage(message.type)} title={message.text} />
@@ -437,14 +441,14 @@ Without the tag, the button goes bottom right.
 
 ### 8. Email a daily digest (optional)
 
-Once a day, at 17:00 UK time by default, the app emails a list of the feedback that arrived since the last digest. Each page's items are grouped together, with a short preview of each comment and links into `/admin/feedback`. A day with nothing new sends nothing. It runs only while `FEEDBACK_ENABLED=true` and `FEEDBACK_DIGEST_TO` lists at least one address.
+Once a day, at 17:00 UK time by default, the app emails a list of the feedback that arrived since the last digest. Each page's items are grouped together, with a short preview of each comment and links into `/admin/feedback`. A second section, **Replies and reopened**, lists reviewers' replies and status changes on older items, unless someone on the team has answered since. A day with nothing new sends nothing. It runs only while `FEEDBACK_ENABLED=true` and `FEEDBACK_DIGEST_TO` lists at least one address.
 
 This step needs **Billet 7.5.0 or later**, for `EmailService.send` and the `JOBS` list in `src/server/services/jobs.ts`. Steps 1 to 7 don't, so on an older core leave the digest out until you update.
 
-**Add the migration.** It adds a `notified_at` column to `feedback_item`, and marks every existing item as sent so the first digest isn't the whole backlog. Number it after the ones from step 1. A container still running the old version when it runs can fail feedback requests with "cached plan must not change result type" until that container is replaced: a few seconds in a normal rolling deploy.
+**Add the migration.** It adds a `notified_at` column to `feedback_item`, and marks every existing item as sent so the first digest isn't the whole backlog. Number it after your last one. A container still running the old version when it runs can fail feedback requests with "cached plan must not change result type" until that container is replaced: a few seconds in a normal rolling deploy.
 
 ```ts
-// src/server/database/migrations/012_feedback_digest.ts
+// src/server/database/migrations/013_feedback_digest.ts
 export { down, up } from "@alexpricedev/billet-feedback/migration-digest";
 ```
 
@@ -486,16 +490,18 @@ How it behaves:
 - **Nothing is lost.** Items are marked as sent only after the email has gone, in the same transaction. If every send throws, nothing is marked and those items go in the next digest; core's job runner logs the failure. A day the app was down is covered too: the next digest picks up everything not yet sent. Reading the items takes no row locks, so a slow provider never holds up an admin resolving an item or an author editing one.
 - **One email per deploy, not per instance.** Each instance runs the job, but a Postgres advisory lock lets only one of them send. The rest skip.
 - **Not at boot.** The entry has no `atBoot`, so a deploy never sends one.
-- **Only open items.** An item resolved or marked won't fix before the digest goes out is left out, and isn't sent later either. An item edited after its digest isn't sent again.
+- **Only open items.** A new item resolved or marked won't fix before the digest goes out is left out, and isn't sent later either. An item edited after its digest isn't sent again. A reply is sent once, like an item, and a reply on an item that's new in the same digest is left out of the second section.
 - **No backlog while nobody is listed.** While `FEEDBACK_DIGEST_TO` is empty, each run counts new items as sent, so setting it later starts from that day rather than mailing everything since the migration.
 - **Long lists are cut short.** The email lists the oldest 50 items and counts the rest, with a link to the admin list.
 - **One email per address, and one bad address doesn't spam the rest.** If at least one address gets the email, the items count as sent and the job throws afterwards so core logs which addresses were refused. Only a run where every send failed is tried again.
 
-To change the time, pass `schedule` (a cron expression) and `timeZone` (an IANA zone) to `createDigest`. To send one now, for example to check the wiring on staging, call `feedbackDigest.run()`. It resolves to what happened: `{ sent: true, items, recipients }`, or `{ sent: false, reason }` with `disabled`, `no_recipients`, `busy` or `nothing_new`.
+To change the time, pass `schedule` (a cron expression) and `timeZone` (an IANA zone) to `createDigest`. To send one now, for example to check the wiring on staging, call `feedbackDigest.run()`. It resolves to what happened: `{ sent: true, items, updates, recipients }` (`updates` counts the replies and status changes in the second section), or `{ sent: false, reason }` with `disabled`, `no_recipients`, `busy` or `nothing_new`.
 
 ## Getting feedback out
 
 `/admin/feedback` is an inbox: the list on the left, the opened item on the right.
+
+![The admin inbox: two general notes in the list, one marked unread, and the opened note's conversation with a reply box and its buttons](docs/inbox.png)
 
 - **The list** is ordered by latest activity, so an item someone has just replied on comes back to the top. Each row says who it's waiting on ("Waiting on Sam", "Sam replied", "Reopened by Sam"), with a blue dot for anything you haven't opened since its last update.
 - **Filter** with the chips: **Open**, **New replies** (open items with something from a reviewer you haven't seen), **Pins**, **General** and **Done**. **Search** looks through comments, replies, page paths and names. A digest email's page link opens the inbox narrowed to that page, with a chip to drop it.
@@ -517,7 +523,7 @@ The copy formats:
   - where the pin sits and what was drawn
   - the author
   - the comment, then the conversation, every reply fenced as quoted user feedback
-- **Copy as GitHub issue.** A markdown issue body with a title line, how to find the element, the comment, the conversation and the author. You paste it into GitHub yourself.
+- **Copy as GitHub ticket.** A markdown issue body with a title line, how to find the element, the comment, the conversation and the author. You paste it into GitHub yourself.
 
 Copying uses the clipboard API, which browsers only allow on HTTPS (or `localhost`). Over plain HTTP, or when the browser refuses, the text is shown and selected so you can copy it yourself.
 
