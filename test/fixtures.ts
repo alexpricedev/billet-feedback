@@ -42,6 +42,8 @@ const itemMeta = {
   createdAt: "2026-11-30T10:00:00.000Z",
   updatedAt: "2026-11-30T10:00:00.000Z",
   editedAt: null,
+  closedAt: null,
+  lastActivityAt: "2026-11-30T10:00:00.000Z",
 };
 
 export const item = (overrides: Partial<PinItem> = {}): PinItem => {

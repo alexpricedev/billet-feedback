@@ -52,6 +52,7 @@ export const LIMITS = {
   selector: 1000,
   textSnippet: 120,
   comment: 5000,
+  reply: 5000,
   guestName: 80,
   shapes: 30,
   shapeText: 300,
@@ -139,6 +140,12 @@ interface FeedbackItemBase {
   editedAt: string | null;
   /** True when the person asking wrote it and may still edit it. */
   mine?: boolean;
+  /** When it was resolved or marked won't fix; null while open. */
+  closedAt: string | null;
+  /** Its latest reply or status change, or when it was written. */
+  lastActivityAt: string;
+  /** Its replies and status changes, summed up, where a list needs them. */
+  thread?: ThreadSummary;
 }
 
 export type PinItem = FeedbackItemBase & { kind: "pin" } & PinTarget;
@@ -153,6 +160,41 @@ export interface PageItems {
   items: PinItem[];
   /** Open general notes from every page, oldest first. */
   notes: GeneralItem[];
+}
+
+/** Who wrote a reply or changed a status. */
+export interface EntryAuthor extends FeedbackAuthor {
+  /** Written from the admin, or by a platform admin: shown as the site's team. */
+  admin: boolean;
+}
+
+interface ThreadEntryBase {
+  id: number;
+  itemId: number;
+  author: EntryAuthor;
+  createdAt: string;
+}
+
+/** A reply in an item's thread. */
+export type ReplyEntry = ThreadEntryBase & { kind: "reply"; body: string };
+/** A status change, shown in the thread as a one-line event. */
+export type StatusEntry = ThreadEntryBase & {
+  kind: "status";
+  status: FeedbackStatus;
+};
+export type ThreadEntry = ReplyEntry | StatusEntry;
+
+/** An item and everything said or done about it since, oldest first. */
+export interface Thread {
+  item: FeedbackItem;
+  entries: ThreadEntry[];
+}
+
+/** What a list shows about a thread without loading it. */
+export interface ThreadSummary {
+  replies: number;
+  /** The latest reply or status change, or null when there's none. */
+  last: ThreadEntry | null;
 }
 
 /** How an author is shown everywhere: guests always carry "(not signed in)". */

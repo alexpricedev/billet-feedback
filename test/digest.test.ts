@@ -9,6 +9,7 @@ import {
 import { down, up } from "../src/migration";
 import { up as upDigest } from "../src/migration-digest";
 import { up as upGeneral } from "../src/migration-general";
+import { down as downThreads, up as upThreads } from "../src/migration-threads";
 import { insertItem, setStatus } from "../src/store";
 import { generalItem, item, newFeedback } from "./fixtures";
 import { guarded, resetSchema, truncate } from "./helpers";
@@ -323,12 +324,14 @@ describe("digest migration", () => {
 
     const before = connect();
     try {
+      await downThreads(before);
       await down(before);
       await up(before);
       // insertItem writes `kind`, so that column has to be there already.
       await upGeneral(before);
       await addOn(before, "Old");
       await upDigest(before);
+      await upThreads(before);
     } finally {
       await before.close();
     }
