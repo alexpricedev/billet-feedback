@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here. This project adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.3.0]
 
 Added
 
@@ -31,6 +31,7 @@ Changed
 - `POST /admin/feedback/status` takes several `id`s.
 - `GET /feedback/api/items` also answers `done` and `seenAt`; items carry `closedAt`, `lastActivityAt` and a `thread` summary.
 - A status change by an admin is recorded in the item's thread.
+- An author can edit or delete their item only until someone replies to it.
 - `DigestResult` gains `updates`.
 - `FeedbackItem` is now `PinItem | GeneralItem`, told apart by `kind`; only a pin has `selector`, `anchorX`, `shapes` and the rest. `NewFeedback` is split the same way, and a body with no `kind` is still a pin.
 - `GET /feedback/api/items` answers `{ items, notes }`: the page's open pins, and the open general notes from every page.
