@@ -83,7 +83,10 @@ interface Placed {
 type Mode = "closed" | "browsing" | "picking" | "composing" | "thread";
 
 export interface OverlayOptions {
-  /** Defaults to location.pathname. */
+  /**
+   * Defaults to location.pathname. Items are stored with it, and links to an
+   * item go to it, so it must be a real page's path. Tests set it.
+   */
   path?: string;
   /** Defaults to the layout's <meta name="billet-feedback-position">. */
   position?: FeedbackPosition;
@@ -117,6 +120,11 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
   // A closed pin on this page whose thread is open: open pins are in
   // `placed`, closed ones are only found when their thread is opened.
   let closedPin: Placed | null = null;
+  // Going to another page for one of its items: that isn't having looked at
+  // everything, so it mustn't clear what's new.
+  let leavingForItem = false;
+  // Each arrival from a link gets a number; an older one gives way.
+  let hashRequest = 0;
   // The item whose thread is open, and the thread once it has loaded.
   let threadItem: FeedbackItem | null = null;
   let thread: Thread | null = null;
@@ -880,7 +888,10 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
     if (elsewhere) li.append(goIcon());
     // An item on another page is seen there: its pin and drawings need it.
     const openIt = elsewhere
-      ? () => window.location.assign(itemLink(item.path, item.id))
+      ? () => {
+          leavingForItem = true;
+          window.location.assign(itemLink(item.path, item.id));
+        }
       : () => void openThread(item);
     li.addEventListener("click", openIt);
     li.addEventListener("keydown", (event) => {
@@ -2173,14 +2184,21 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
   async function openFromHash() {
     const id = itemFromHash(window.location.hash);
     if (id === null) return;
-    // Never over a half-written comment or drawing.
-    if (mode === "composing" || mode === "picking" || isDirty()) return;
+    const request = ++hashRequest;
+    // Never over a half-written comment or drawing, then or while loading.
+    const blocked = () =>
+      request !== hashRequest ||
+      mode === "composing" ||
+      mode === "picking" ||
+      isDirty();
+    if (blocked()) return;
     minimised = false;
     if (mode === "closed") {
       mode = "browsing";
       setStatus("Loading…");
       render();
       await load();
+      if (blocked()) return;
     }
     const listed = [...placed.map((p) => p.item), ...notes, ...done].find(
       (i) => i.id === id,
@@ -2190,6 +2208,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
       try {
         item = (await fetchThread(id)).thread.item;
       } catch (err) {
+        if (request !== hashRequest) return;
         setStatus(
           err instanceof Error ? err.message : "Couldn't load that feedback.",
           "error",
@@ -2198,6 +2217,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
         return;
       }
     }
+    if (blocked()) return;
     tab = item.status === "open" ? "open" : "done";
     await openThread(item);
   }
@@ -2300,6 +2320,9 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
       placed = resolveAll(page.items);
       notes = page.notes;
       done = page.done;
+      // A status change moves the thread's pin in or out of `placed`.
+      closedPin =
+        mode === "thread" && threadItem ? closedPinFor(threadItem) : null;
       render();
     } catch {
       // The thread itself is up to date; the lists catch up on the next open.
@@ -2534,11 +2557,22 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
     signal,
   });
 
+  // Back to this page from the back-forward cache: it's a fresh visit.
+  window.addEventListener(
+    "pageshow",
+    () => {
+      leavingForItem = false;
+    },
+    { signal },
+  );
+
   // Leaving the page with the panel open counts as having looked at it.
   window.addEventListener(
     "pagehide",
     () => {
-      if (session && mode !== "closed") postSeen(session.seenToken);
+      if (session && mode !== "closed" && !leavingForItem) {
+        postSeen(session.seenToken);
+      }
     },
     { signal },
   );

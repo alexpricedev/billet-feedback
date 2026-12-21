@@ -1332,9 +1332,10 @@ describe("the overlay: threads, Open and Done", () => {
 
   test("the banner counts each item once, by what last happened to it", async () => {
     replyOnDone = true;
-    const { text } = await opened();
+    const { overlay, text } = await opened();
     // #3 was closed since; #1 and the already-closed #4 have new replies.
     expect(text()).toContain("Since your last visit: 1 done, 2 new replies.");
+    overlay.destroy();
   });
 
   test("the banner, the tabs and what each item's line says", async () => {
@@ -1397,6 +1398,54 @@ describe("the overlay: threads, Open and Done", () => {
     expect(row(7)).toBeNull();
     buttonNamed("+ 2 more on /contact")?.click();
     expect(row(8)).not.toBeNull();
+    overlay.destroy();
+  });
+
+  test("going to another page for an item doesn't count as having seen everything", async () => {
+    const { overlay, row } = await opened();
+    const assign = mock((_url: string) => {});
+    const realAssign = window.location.assign;
+    Object.defineProperty(window.location, "assign", {
+      value: assign,
+      configurable: true,
+    });
+    try {
+      (
+        Array.from(overlay.root.querySelectorAll("button")).find((b) =>
+          b.textContent?.startsWith("Done"),
+        ) as HTMLButtonElement
+      ).click();
+      (
+        Array.from(
+          overlay.root.querySelectorAll<HTMLButtonElement>(".bf-group"),
+        ).find((b) => b.textContent?.includes("/contact")) as HTMLButtonElement
+      ).click();
+      row(4).click();
+      expect(assign).toHaveBeenCalledWith("/contact#feedback-4");
+      window.dispatchEvent(new Event("pagehide"));
+      expect(posted.some((p) => p.url === PATHS.seen)).toBe(false);
+    } finally {
+      Object.defineProperty(window.location, "assign", {
+        value: realAssign,
+        configurable: true,
+      });
+      overlay.destroy();
+    }
+  });
+
+  test("a link followed while writing a comment doesn't take the panel over", async () => {
+    const { overlay } = await opened();
+    const box = overlay.root.querySelector(
+      "#bf-comment",
+    ) as HTMLTextAreaElement;
+    box.value = "Half a thought";
+    box.dispatchEvent(new Event("input"));
+    window.location.hash = "#feedback-4";
+    window.dispatchEvent(new Event("hashchange"));
+    await settle();
+    expect(overlay.state.mode).toBe("browsing");
+    expect(box.isConnected && box.value).toBe("Half a thought");
+    window.location.hash = "";
     overlay.destroy();
   });
 
