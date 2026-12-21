@@ -1,21 +1,17 @@
 import type { SQL } from "bun";
-import type { AdminItem, AdminPageProps } from "./admin";
+import { type AdminPageProps, type AdminRow, inboxUrl } from "./admin";
 import { feedbackEnabled } from "./config";
-import {
-  pageToAgentInstructions,
-  toAgentInstructions,
-  toGitHubIssue,
-} from "./format";
+import { toAgentInstructions, toGitHubIssue } from "./format";
 import {
   type CaptchaChallenge,
   CSRF_HEADER,
   type FeedbackItem,
-  type FeedbackStatus,
   isStatus,
   LIMITS,
   PATHS,
   type PageItems,
   type SessionInfo,
+  STATUS_LABELS,
   type ThreadResponse,
 } from "./shared";
 import {
@@ -24,14 +20,17 @@ import {
   deleteOwnItem,
   type EntryWriter,
   hashSession,
+  type InboxView,
+  inboxCounts,
   insertItem,
   isAuthor,
-  listItems,
+  isInboxView,
+  listInbox,
+  markAdminSeen,
   markSeen,
   type Owner,
   openGeneralNotes,
   openItemsForPath,
-  pathsWithFeedback,
   seenAt,
   setStatus,
   threadFor,
@@ -40,6 +39,8 @@ import {
   withSummaries,
 } from "./store";
 import {
+  cleanLine,
+  cleanText,
   readId,
   readPath,
   validateEdit,
@@ -645,19 +646,21 @@ export const createFeedback = <R extends Request = Request>(
     };
   };
 
-  const readFilter = (url: URL) => {
+  /** The inbox's view, search, page and opened item, from its URL. */
+  const readInbox = (url: URL) => {
+    const rawView = url.searchParams.get("view");
     const rawStatus = url.searchParams.get("status");
-    const status: FeedbackStatus | null =
-      rawStatus === null || rawStatus === ""
-        ? "open"
-        : rawStatus === "all"
-          ? null
-          : isStatus(rawStatus)
-            ? rawStatus
-            : "open";
+    // Links from before the inbox said ?status=; closed statuses are Done now.
+    const view: InboxView = isInboxView(rawView)
+      ? rawView
+      : rawStatus === "resolved" || rawStatus === "wont_fix"
+        ? "done"
+        : "open";
+    const q = cleanLine(url.searchParams.get("q") ?? "").slice(0, 200);
     const rawPath = url.searchParams.get("path");
     const path = rawPath ? readPath(rawPath) : null;
-    return { status, path };
+    const id = readId(url.searchParams.get("id"));
+    return { view, q, path, id };
   };
 
   const adminList = async (req: R): Promise<Response> => {
@@ -669,38 +672,52 @@ export const createFeedback = <R extends Request = Request>(
     const gate = await requireAdmin(req, url.pathname + url.search);
     if (!gate.ok) return gate.response;
 
-    const filter = readFilter(url);
-    const [rows, paths] = await Promise.all([
-      listItems(db, filter),
-      pathsWithFeedback(db),
+    const inbox = readInbox(url);
+    const [found, counts] = await Promise.all([
+      listInbox(db, inbox),
+      inboxCounts(db),
     ]);
-    const adminItems: AdminItem[] = rows.map((item) => ({
-      item,
-      agent: toAgentInstructions(item),
-      github: toGitHubIssue(item),
-    }));
-    const openOnPage = filter.path
-      ? rows.filter((r) => r.status === "open").reverse()
-      : [];
+    const items = await withSummaries(
+      db,
+      found.map((row) => row.item),
+    );
+    // Open what was asked for, or else the top of the list.
+    const openedId = inbox.id ?? items[0]?.id ?? null;
+    const thread = openedId ? await threadFor(db, openedId) : null;
+    if (thread) await markAdminSeen(db, thread.item.id);
 
+    const rows: AdminRow[] = items.map((item, i) => ({
+      item,
+      unread: !!found[i]?.unread && item.id !== thread?.item.id,
+      agent: toAgentInstructions(item),
+    }));
     const props: AdminPageProps = {
-      items: adminItems,
-      paths,
-      filter: { path: filter.path, status: filter.status ?? "all" },
-      pageCopy:
-        filter.path && openOnPage.length > 0
-          ? {
-              path: filter.path,
-              count: openOnPage.length,
-              agent: pageToAgentInstructions(filter.path, openOnPage),
-            }
-          : null,
-      statusCsrfToken: await config.csrfToken(
-        gate.session.sessionId,
-        "POST",
-        PATHS.adminStatus,
-      ),
-      returnTo: url.pathname + url.search,
+      rows,
+      view: inbox.view,
+      q: inbox.q,
+      path: inbox.path,
+      counts,
+      opened: thread
+        ? {
+            item: thread.item,
+            entries: thread.entries,
+            agent: toAgentInstructions(thread.item),
+            github: toGitHubIssue(thread.item),
+          }
+        : null,
+      tokens: {
+        status: await config.csrfToken(
+          gate.session.sessionId,
+          "POST",
+          PATHS.adminStatus,
+        ),
+        thread: await config.csrfToken(
+          gate.session.sessionId,
+          "POST",
+          PATHS.adminThread,
+        ),
+      },
+      returnTo: inboxUrl(inbox, thread?.item.id ?? null),
     };
     return config.renderAdmin(req, props);
   };
@@ -727,27 +744,126 @@ export const createFeedback = <R extends Request = Request>(
 
     const form = await req.formData();
     const back = safeReturn(form.get("return_to"));
-    const rawId = form.get("id");
-    const id =
-      typeof rawId === "string" && /^[1-9]\d{0,17}$/.test(rawId)
-        ? Number(rawId)
-        : null;
+    // One id from an item's own buttons; several from the ticked rows.
+    const raw = form.getAll("id");
+    const ids = [...new Set(raw.map(readId))];
     const status = form.get("status");
-    if (id === null || !isStatus(status)) {
+    if (raw.length === 0) {
+      config.flash?.(req, "Tick at least one item first.", "error");
+      return redirect(back);
+    }
+    if (ids.includes(null) || ids.length > 200 || !isStatus(status)) {
       config.flash?.(req, "That change wasn't understood.", "error");
       return redirect(back);
     }
-    const changed = await setStatus(db, id, status, {
+    const by = {
       userId: gate.session.user.id,
       userLabel: gate.session.user.label,
       admin: true,
-    });
+    };
+    let changed = 0;
+    for (const id of ids as number[]) {
+      if (await setStatus(db, id, status, by)) changed++;
+    }
+    const [only] = ids as number[];
     config.flash?.(
       req,
-      changed
-        ? `Feedback #${id} updated.`
-        : `Feedback #${id} no longer exists.`,
+      ids.length === 1
+        ? changed
+          ? `Feedback #${only} updated.`
+          : `Feedback #${only} no longer exists.`
+        : `${changed} items updated.`,
       changed ? "success" : "error",
+    );
+    return redirect(back);
+  };
+
+  /** What the admin's reply form can do. */
+  const ADMIN_ACTIONS = {
+    reply: { needsText: true, status: null },
+    reply_resolve: { needsText: true, status: "resolved" },
+    resolved: { needsText: false, status: "resolved" },
+    wont_fix: { needsText: false, status: "wont_fix" },
+    open: { needsText: false, status: "open" },
+  } as const;
+
+  /**
+   * A reply from the admin, a status change, or both. A form post that comes
+   * back to the inbox; with Accept: application/json, answers the thread.
+   */
+  const adminThread = async (req: R): Promise<Response> => {
+    if (!isEnabled()) return notFound(req);
+    if (req.method !== "POST") return methodNotAllowed("POST");
+    const gate = await requireAdmin(req, PATHS.admin);
+    if (!gate.ok) return gate.response;
+    const csrf = await config.checkCsrf(req, {
+      method: "POST",
+      path: PATHS.adminThread,
+    });
+    if (!csrf.ok) return csrf.response;
+
+    const wantsJson = (req.headers.get("accept") ?? "").includes(
+      "application/json",
+    );
+    const form = await req.formData();
+    const back = safeReturn(form.get("return_to"));
+    const fail = (status: number, code: string, message: string) => {
+      if (wantsJson) return jsonError(status, code, message);
+      config.flash?.(req, message, "error");
+      return redirect(back);
+    };
+
+    const id = readId(form.get("id"));
+    const rawAction = form.get("action");
+    const action =
+      typeof rawAction === "string" && Object.hasOwn(ADMIN_ACTIONS, rawAction)
+        ? ADMIN_ACTIONS[rawAction as keyof typeof ADMIN_ACTIONS]
+        : null;
+    if (id === null || action === null) {
+      return fail(400, "invalid_reply", "That change wasn't understood.");
+    }
+    const rawBody = form.get("body");
+    const body = typeof rawBody === "string" ? cleanText(rawBody).trim() : "";
+    if (body.length > LIMITS.reply) {
+      return fail(
+        400,
+        "invalid_reply",
+        `Keep the reply under ${LIMITS.reply} characters.`,
+      );
+    }
+    if (action.needsText && !body) {
+      return fail(400, "invalid_reply", "Write a reply first.");
+    }
+
+    const added = await addToThread(
+      db,
+      id,
+      {
+        userId: gate.session.user.id,
+        userLabel: gate.session.user.label,
+        admin: true,
+      },
+      // A status button sends whatever is in the box along with it.
+      { body: body || null, status: action.status },
+    );
+    if (added === null) {
+      return fail(404, "not_found", `Feedback #${id} no longer exists.`);
+    }
+    if (wantsJson) {
+      const thread = await threadFor(db, id);
+      return json({ thread, canChangeStatus: true });
+    }
+    const label = action.status
+      ? STATUS_LABELS[action.status].toLowerCase()
+      : "";
+    config.flash?.(
+      req,
+      action.status === null
+        ? "Reply sent."
+        : body
+          ? `Replied, and marked #${id} ${label}.`
+          : `Feedback #${id} marked ${label}.`,
+      "success",
     );
     return redirect(back);
   };
@@ -766,6 +882,7 @@ export const createFeedback = <R extends Request = Request>(
     adminRoutes: {
       [PATHS.admin]: adminList,
       [PATHS.adminStatus]: adminStatus,
+      [PATHS.adminThread]: adminThread,
     },
     handlers: {
       session,
@@ -775,6 +892,7 @@ export const createFeedback = <R extends Request = Request>(
       seen,
       adminList,
       adminStatus,
+      adminThread,
     },
     csrfHeader: CSRF_HEADER,
   };

@@ -356,7 +356,10 @@ export const addToThread = async (
           WHEN (SELECT status FROM changed) = 'open' THEN NULL
           ELSE now() END,
         last_activity_at = now(),
-        updated_at = now()
+        updated_at = now(),
+        -- What an admin writes is already seen by the admins.
+        admin_seen_at = CASE WHEN ${writer.admin} THEN now()
+          ELSE f.admin_seen_at END
       FROM cur WHERE f.id = cur.id
       RETURNING f.id
     ), added AS (
@@ -516,4 +519,92 @@ export const markSeen = async (db: SQL, viewer: string): Promise<void> => {
 /** Note that an admin has opened an item in the inbox. */
 export const markAdminSeen = async (db: SQL, itemId: number): Promise<void> => {
   await db`UPDATE feedback_item SET admin_seen_at = now() WHERE id = ${itemId}`;
+};
+
+// --- The admin inbox ---------------------------------------------------------
+
+/** The inbox's filters: open items, those with news, one kind, or closed. */
+export const INBOX_VIEWS = [
+  "open",
+  "replies",
+  "pins",
+  "general",
+  "done",
+] as const;
+export type InboxView = (typeof INBOX_VIEWS)[number];
+
+export const isInboxView = (value: unknown): value is InboxView =>
+  typeof value === "string" &&
+  (INBOX_VIEWS as readonly string[]).includes(value);
+
+export interface InboxRow {
+  item: FeedbackItem;
+  /** Something happened, or it arrived, since an admin last opened it. */
+  unread: boolean;
+}
+
+/** Search text as a LIKE pattern, with its own % and _ taken literally. */
+const likePattern = (text: string): string =>
+  `%${text.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+
+/** Items for the inbox, latest activity first. */
+export const listInbox = async (
+  db: SQL,
+  filter: {
+    view: InboxView;
+    q?: string | null;
+    path?: string | null;
+    limit?: number;
+  },
+): Promise<InboxRow[]> => {
+  const query = filter.q ? likePattern(filter.q) : null;
+  const path = filter.path ?? null;
+  const limit = filter.limit ?? 200;
+  const rows = (await db`
+    SELECT f.*,
+      (f.admin_seen_at IS NULL OR f.last_activity_at > f.admin_seen_at)
+        AS unread
+    FROM feedback_item f
+    WHERE CASE ${filter.view}::text
+        WHEN 'open' THEN f.status = 'open'
+        WHEN 'pins' THEN f.status = 'open' AND f.kind = 'pin'
+        WHEN 'general' THEN f.status = 'open' AND f.kind = 'general'
+        WHEN 'done' THEN f.status <> 'open'
+        WHEN 'replies' THEN EXISTS (
+          SELECT 1 FROM feedback_entry e
+          WHERE e.item_id = f.id AND NOT e.by_admin
+            AND (f.admin_seen_at IS NULL OR e.created_at > f.admin_seen_at)
+        )
+        ELSE false END
+      AND (${path}::text IS NULL OR f.path = ${path}::text)
+      AND (${query}::text IS NULL
+        OR f.comment ILIKE ${query}::text
+        OR f.path ILIKE ${query}::text
+        OR f.user_label ILIKE ${query}::text
+        OR f.guest_name ILIKE ${query}::text
+        OR EXISTS (
+          SELECT 1 FROM feedback_entry e
+          WHERE e.item_id = f.id AND e.body ILIKE ${query}::text
+        ))
+    ORDER BY f.last_activity_at DESC, f.id DESC
+    LIMIT ${limit}
+  `) as (Row & { unread: boolean })[];
+  return rows.map((row) => ({ item: toItem(row), unread: !!row.unread }));
+};
+
+/** The counts on the inbox's Open and New replies chips. */
+export const inboxCounts = async (
+  db: SQL,
+): Promise<{ open: number; replies: number }> => {
+  const [row] = (await db`
+    SELECT
+      count(*) FILTER (WHERE f.status = 'open')::int AS open,
+      count(*) FILTER (WHERE EXISTS (
+        SELECT 1 FROM feedback_entry e
+        WHERE e.item_id = f.id AND NOT e.by_admin
+          AND (f.admin_seen_at IS NULL OR e.created_at > f.admin_seen_at)
+      ))::int AS replies
+    FROM feedback_item f
+  `) as { open: number; replies: number }[];
+  return { open: Number(row?.open ?? 0), replies: Number(row?.replies ?? 0) };
 };

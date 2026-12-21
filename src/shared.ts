@@ -14,6 +14,8 @@ export const PATHS = {
   seen: "/feedback/api/seen",
   admin: "/admin/feedback",
   adminStatus: "/admin/feedback/status",
+  /** A reply from the admin, a status change, or both. */
+  adminThread: "/admin/feedback/thread",
 } as const;
 
 /** Where the Feedback button sits. The panel opens on the same side. */

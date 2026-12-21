@@ -6,7 +6,7 @@ import {
   type FeedbackSession,
 } from "../src/feedback";
 import { PATHS } from "../src/shared";
-import { setStatus } from "../src/store";
+import { addToThread, setStatus } from "../src/store";
 import { newFeedback, newGeneral } from "./fixtures";
 import { db, guarded, resetSchema, truncate } from "./helpers";
 
@@ -618,13 +618,13 @@ describe("handlers", () => {
       expect(calls.rendered).toEqual([]);
     });
 
-    test("lists open items by default, filters by page and status, with copy text", async () => {
+    test("the inbox: open items by latest activity, the top one opened and seen", async () => {
       const { feedback, calls } = setup();
       await feedback.handlers.items(
         post("alex", newFeedback({ comment: "a" })),
       );
       await feedback.handlers.items(
-        post("alex", newFeedback({ comment: "b", path: "/about" })),
+        post("guest", newGeneral({ comment: "b", guestName: "Sam" })),
       );
       await feedback.handlers.items(
         post("alex", newFeedback({ comment: "c" })),
@@ -632,30 +632,101 @@ describe("handlers", () => {
       await setStatus(guarded, 3, "wont_fix");
 
       await feedback.handlers.adminList(get(PATHS.admin, "alex"));
-      const all = calls.rendered[0] as AdminPageProps;
-      expect(all.filter).toEqual({ path: null, status: "open" });
-      expect(all.items.map((i) => i.item.comment)).toEqual(["b", "a"]);
-      expect(all.items[0]?.agent).toContain("Feedback #2 on /about");
-      expect(all.items[0]?.github).toContain("# Feedback #2 on /about");
-      expect(all.pageCopy).toBeNull();
-      expect(all.statusCsrfToken).toBe(
-        token("alex", "POST", PATHS.adminStatus),
-      );
-      expect(all.paths).toEqual([
-        { path: "/about", open: 1, total: 1 },
-        { path: "/pricing", open: 1, total: 2 },
-      ]);
+      const first = calls.rendered[0] as AdminPageProps;
+      expect(first.view).toBe("open");
+      expect(first.rows.map((r) => r.item.comment)).toEqual(["b", "a"]);
+      expect(first.counts).toEqual({ open: 2, replies: 0 });
+      expect(first.opened?.item.comment).toBe("b");
+      // The opened one isn't shown as unread; the other still is.
+      expect(first.rows.map((r) => r.unread)).toEqual([false, true]);
+      expect(first.rows[1]?.agent).toContain("Feedback #1 on /pricing");
+      expect(first.opened?.github).toContain("# Feedback #2");
+      expect(first.tokens).toEqual({
+        status: token("alex", "POST", PATHS.adminStatus),
+        thread: token("alex", "POST", PATHS.adminThread),
+      });
+      expect(first.returnTo).toBe(`${PATHS.admin}?id=2`);
 
       await feedback.handlers.adminList(
-        get(`${PATHS.admin}?path=/pricing&status=all`, "alex"),
+        get(`${PATHS.admin}?view=done`, "alex"),
       );
-      const page = calls.rendered[1] as AdminPageProps;
-      expect(page.items.map((i) => i.item.comment)).toEqual(["c", "a"]);
-      expect(page.pageCopy?.count).toBe(1);
-      expect(page.pageCopy?.agent).toContain(
-        "1 open feedback item on /pricing",
+      const done = calls.rendered[1] as AdminPageProps;
+      expect(done.rows.map((r) => r.item.comment)).toEqual(["c"]);
+
+      // A digest email's page link, and an old ?status= link, still work.
+      await feedback.handlers.adminList(
+        get(`${PATHS.admin}?path=/pricing&status=wont_fix`, "alex"),
       );
-      expect(page.returnTo).toBe(`${PATHS.admin}?path=/pricing&status=all`);
+      const page = calls.rendered[2] as AdminPageProps;
+      expect(page.view).toBe("done");
+      expect(page.path).toBe("/pricing");
+      expect(page.rows.map((r) => r.item.comment)).toEqual(["c"]);
+    });
+
+    test("search covers comments, replies, pages and people", async () => {
+      const { feedback, calls } = setup();
+      await feedback.handlers.items(
+        post("alex", newFeedback({ comment: "Heading wraps" })),
+      );
+      await feedback.handlers.items(
+        post("guest", newGeneral({ comment: "FAQ?", guestName: "Sam" })),
+      );
+      await addToThread(
+        guarded,
+        1,
+        { system: true, admin: true },
+        {
+          body: "Fixed at 100% width_now",
+        },
+      );
+      const search = async (q: string) => {
+        await feedback.handlers.adminList(
+          get(`${PATHS.admin}?q=${encodeURIComponent(q)}`, "alex"),
+        );
+        return (calls.rendered.at(-1) as AdminPageProps).rows.map(
+          (r) => r.item.id,
+        );
+      };
+      expect(await search("heading")).toEqual([1]);
+      expect(await search("sam")).toEqual([2]);
+      expect(await search("/about")).toEqual([2]);
+      expect(await search("100% width_")).toEqual([1]);
+      // % and _ are taken literally, not as wildcards.
+      expect(await search("100%%")).toEqual([]);
+      expect(await search("nothing like it")).toEqual([]);
+    });
+
+    test("New replies: items with something from someone else since last opened", async () => {
+      const { feedback, calls } = setup();
+      await feedback.handlers.items(
+        post("guest", newGeneral({ guestName: "Sam" })),
+      );
+      await feedback.handlers.items(
+        post("guest", newGeneral({ guestName: "Sam" })),
+      );
+      // Opening #1 marks it seen; then Sam replies on it.
+      await feedback.handlers.adminList(get(`${PATHS.admin}?id=1`, "alex"));
+      await Bun.sleep(5);
+      await addToThread(
+        guarded,
+        1,
+        { ...{ guestName: "Sam", sessionHash: "h" }, admin: false },
+        { body: "Any news?" },
+      );
+      // An admin's own reply on #2 isn't news.
+      await addToThread(
+        guarded,
+        2,
+        { system: true, admin: true },
+        { body: "Looking." },
+      );
+
+      await feedback.handlers.adminList(
+        get(`${PATHS.admin}?view=replies`, "alex"),
+      );
+      const replies = calls.rendered.at(-1) as AdminPageProps;
+      expect(replies.rows.map((r) => r.item.id)).toEqual([1]);
+      expect(replies.counts.replies).toBe(1);
     });
 
     const statusPost = (
@@ -1002,5 +1073,205 @@ describe("threads API", () => {
       status: "resolved",
       author: { name: "alex@example.test", admin: true },
     });
+  });
+});
+
+describe("admin replies and batches", () => {
+  beforeAll(resetSchema);
+  beforeEach(truncate);
+
+  const formPost = (
+    path: string,
+    session: string,
+    fields: [string, string][],
+    headers: Record<string, string> = {},
+  ) =>
+    new Request(`${BASE}${path}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        origin: BASE,
+        "x-session": session,
+        ...headers,
+      },
+      body: new URLSearchParams([
+        ["_csrf", token(session, "POST", path)],
+        ...fields,
+      ]),
+    });
+
+  const thread = async (
+    feedback: ReturnType<typeof setup>["feedback"],
+    id: number,
+  ) =>
+    (
+      await (
+        await feedback.handlers.thread(get(`${PATHS.thread}?id=${id}`, "guest"))
+      ).json()
+    ).thread;
+
+  test("reply, reply and resolve, and a status on its own", async () => {
+    const { feedback, calls } = setup();
+    await feedback.handlers.items(
+      post("guest", newGeneral({ guestName: "Sam" })),
+    );
+    const back = `${PATHS.admin}?id=1`;
+
+    const replied = await feedback.handlers.adminThread(
+      formPost(PATHS.adminThread, "alex", [
+        ["id", "1"],
+        ["action", "reply"],
+        ["body", " Which page? "],
+        ["return_to", back],
+      ]),
+    );
+    expect(replied.status).toBe(303);
+    expect(replied.headers.get("location")).toBe(back);
+    expect(calls.flashes.at(-1)).toBe("Reply sent.");
+
+    await feedback.handlers.adminThread(
+      formPost(PATHS.adminThread, "alex", [
+        ["id", "1"],
+        ["action", "reply_resolve"],
+        ["body", "Added."],
+        ["return_to", back],
+      ]),
+    );
+    expect(calls.flashes.at(-1)).toBe("Replied, and marked #1 resolved.");
+
+    await feedback.handlers.adminThread(
+      formPost(PATHS.adminThread, "alex", [
+        ["id", "1"],
+        ["action", "open"],
+      ]),
+    );
+    expect(calls.flashes.at(-1)).toBe("Feedback #1 marked open.");
+
+    const t = await thread(feedback, 1);
+    expect(
+      t.entries.map((e: { kind: string; body?: string; status?: string }) =>
+        e.kind === "reply" ? e.body : e.status,
+      ),
+    ).toEqual(["Which page?", "Added.", "resolved", "open"]);
+    expect(t.entries[0].author).toEqual({
+      name: "alex@example.test",
+      verified: true,
+      admin: true,
+    });
+  });
+
+  test("a reply needs text; bad actions, other people and bad tokens are refused", async () => {
+    const { feedback, calls } = setup();
+    await feedback.handlers.items(
+      post("guest", newGeneral({ guestName: "Sam" })),
+    );
+    await feedback.handlers.adminThread(
+      formPost(PATHS.adminThread, "alex", [
+        ["id", "1"],
+        ["action", "reply"],
+        ["body", "  "],
+      ]),
+    );
+    expect(calls.flashes.at(-1)).toBe("Write a reply first.");
+    await feedback.handlers.adminThread(
+      formPost(PATHS.adminThread, "alex", [
+        ["id", "1"],
+        ["action", "toString"],
+      ]),
+    );
+    expect(calls.flashes.at(-1)).toBe("That change wasn't understood.");
+    await feedback.handlers.adminThread(
+      formPost(PATHS.adminThread, "alex", [
+        ["id", "99"],
+        ["action", "resolved"],
+      ]),
+    );
+    expect(calls.flashes.at(-1)).toBe("Feedback #99 no longer exists.");
+    expect(
+      (
+        await feedback.handlers.adminThread(
+          formPost(PATHS.adminThread, "bea", [
+            ["id", "1"],
+            ["action", "resolved"],
+          ]),
+        )
+      ).status,
+    ).toBe(404);
+    const forged = formPost(PATHS.adminThread, "alex", [
+      ["id", "1"],
+      ["action", "resolved"],
+    ]);
+    const noToken = new Request(forged.url, {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        "x-session": "alex",
+      },
+      body: "id=1&action=resolved",
+    });
+    expect((await feedback.handlers.adminThread(noToken)).status).toBe(403);
+    expect((await thread(feedback, 1)).entries).toEqual([]);
+  });
+
+  test("with Accept: application/json, it answers the thread", async () => {
+    const { feedback } = setup();
+    await feedback.handlers.items(
+      post("guest", newGeneral({ guestName: "Sam" })),
+    );
+    const res = await feedback.handlers.adminThread(
+      formPost(
+        PATHS.adminThread,
+        "alex",
+        [
+          ["id", "1"],
+          ["action", "reply"],
+          ["body", "Hi"],
+        ],
+        { accept: "application/json" },
+      ),
+    );
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.thread.entries[0].body).toBe("Hi");
+    const bad = await feedback.handlers.adminThread(
+      formPost(
+        PATHS.adminThread,
+        "alex",
+        [
+          ["id", "1"],
+          ["action", "reply"],
+        ],
+        {
+          accept: "application/json",
+        },
+      ),
+    );
+    expect(bad.status).toBe(400);
+  });
+
+  test("resolve ticked: several at once, or a nudge when none are ticked", async () => {
+    const { feedback, calls } = setup();
+    for (const comment of ["a", "b", "c"]) {
+      await feedback.handlers.items(post("alex", newFeedback({ comment })));
+    }
+    await feedback.handlers.adminStatus(
+      formPost(PATHS.adminStatus, "alex", [
+        ["id", "1"],
+        ["id", "3"],
+        ["id", "3"],
+        ["status", "resolved"],
+      ]),
+    );
+    expect(calls.flashes.at(-1)).toBe("2 items updated.");
+    const statuses = await db`SELECT status FROM feedback_item ORDER BY id`;
+    expect(statuses.map((r: { status: string }) => r.status)).toEqual([
+      "resolved",
+      "open",
+      "resolved",
+    ]);
+    await feedback.handlers.adminStatus(
+      formPost(PATHS.adminStatus, "alex", [["status", "resolved"]]),
+    );
+    expect(calls.flashes.at(-1)).toBe("Tick at least one item first.");
   });
 });

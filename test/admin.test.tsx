@@ -1,91 +1,153 @@
 import { describe, expect, test } from "bun:test";
 import { renderToString } from "preact-render-to-string";
-import { type AdminPageProps, FeedbackAdmin } from "../src/admin";
+import {
+  type AdminPageProps,
+  FeedbackAdmin,
+  inboxUrl,
+  waitingLine,
+} from "../src/admin";
 import { toAgentInstructions, toGitHubIssue } from "../src/format";
+import type { ThreadEntry } from "../src/shared";
 import { generalItem, item } from "./fixtures";
 
-const props = (overrides: Partial<AdminPageProps> = {}): AdminPageProps => {
-  const hostile = item({
-    comment: '<script>alert("x")</script>',
-    author: { name: "<img src=x onerror=alert(1)>", verified: false },
-  });
-  return {
-    items: [
-      {
-        item: hostile,
-        agent: toAgentInstructions(hostile),
-        github: toGitHubIssue(hostile),
-      },
-    ],
-    paths: [{ path: "/pricing", open: 1, total: 1 }],
-    filter: { path: null, status: "open" },
-    pageCopy: null,
-    statusCsrfToken: "tok-123",
-    returnTo: "/admin/feedback",
+const hostile = item({
+  comment: '<script>alert("x")</script>',
+  author: { name: "<img src=x onerror=alert(1)>", verified: false },
+});
+
+const reply = (overrides: Partial<ThreadEntry> = {}): ThreadEntry =>
+  ({
+    id: 70,
+    itemId: 12,
+    kind: "reply",
+    body: "<b>Fixed</b> on staging.",
+    author: { name: "Alex", verified: true, admin: true },
+    createdAt: "2026-12-01T09:00:00.000Z",
     ...overrides,
-  };
-};
+  }) as ThreadEntry;
+
+const props = (overrides: Partial<AdminPageProps> = {}): AdminPageProps => ({
+  rows: [
+    { item: hostile, unread: true, agent: toAgentInstructions(hostile) },
+    {
+      item: generalItem(),
+      unread: false,
+      agent: toAgentInstructions(generalItem()),
+    },
+  ],
+  view: "open",
+  q: "",
+  path: null,
+  counts: { open: 2, replies: 1 },
+  opened: {
+    item: hostile,
+    entries: [reply()],
+    agent: toAgentInstructions(hostile),
+    github: toGitHubIssue(hostile),
+  },
+  tokens: { status: "tok-status", thread: "tok-thread" },
+  returnTo: "/admin/feedback?id=12",
+  ...overrides,
+});
 
 describe("FeedbackAdmin", () => {
-  test("escapes comments, names and copy text", () => {
+  test("escapes comments, replies, names and copy text", () => {
     const html = renderToString(<FeedbackAdmin {...props()} />);
     expect(html).not.toContain("<script>");
     expect(html).not.toContain("<img");
+    expect(html).not.toContain("<b>Fixed");
     expect(html).toContain("&lt;script>");
     expect(html).toContain("(not signed in)");
   });
 
-  test("marks a general note, and keeps the page it was written on", () => {
-    const note = generalItem();
-    const html = renderToString(
-      <FeedbackAdmin
-        {...props({
-          items: [
-            {
-              item: note,
-              agent: toAgentInstructions(note),
-              github: toGitHubIssue(note),
-            },
-          ],
-        })}
-      />,
-    );
-    expect(html).toContain("General note");
-    expect(html).toContain('href="/about"');
-    expect(html).not.toContain("1280px");
-  });
-
-  test("each row has both copy buttons and status forms with the token", () => {
+  test("the list: chips with counts, rows that open an item, and the unread dot", () => {
     const html = renderToString(<FeedbackAdmin {...props()} />);
-    expect(html).toContain('data-feedback-copy="bf-copy-agent-12"');
-    expect(html).toContain('id="bf-copy-agent-12"');
-    expect(html).toContain('data-feedback-copy="bf-copy-github-12"');
-    expect(html).toContain('name="_csrf" value="tok-123"');
-    expect(html).toContain('action="/admin/feedback/status"');
-    // Offers the other two statuses, not the current one.
-    expect(html).toContain('value="resolved"');
-    expect(html).toContain('value="wont_fix"');
-    expect(html).not.toMatch(/name="status" value="open"/);
+    expect(html).toContain("Open 2");
+    expect(html).toContain("New replies 1");
+    expect(html).toContain('href="/admin/feedback?view=done"');
+    expect(html).toContain('href="/admin/feedback?id=13"');
+    expect(html).toContain("General · #13");
+    expect(html).toContain('aria-label="New"');
+    // Each row carries its agent text, for copying several as one brief.
+    expect(html).toContain('id="bf-agent-12"');
+    expect(html).toContain('form="bf-batch"');
+    expect(html).toContain('name="_csrf" value="tok-status"');
   });
 
-  test("shows the page-wide copy action only when filtered to a page", () => {
-    expect(renderToString(<FeedbackAdmin {...props()} />)).not.toContain(
-      "bf-copy-page",
-    );
+  test("the opened item: its thread, the reply form and the copy buttons", () => {
+    const html = renderToString(<FeedbackAdmin {...props()} />);
+    expect(html).toContain("Feedback #12");
+    expect(html).toContain("&lt;b>Fixed&lt;/b> on staging.");
+    expect(html).toContain('action="/admin/feedback/thread"');
+    expect(html).toContain('name="_csrf" value="tok-thread"');
+    expect(html).toContain('value="reply_resolve"');
+    expect(html).toContain('value="wont_fix"');
+    expect(html).not.toContain('name="action" value="open"');
+    expect(html).toContain('data-feedback-copy="bf-copy-agent-12"');
+    expect(html).toContain('data-feedback-copy="bf-copy-github-12"');
+    expect(html).toContain("Pinned to <code>");
+  });
+
+  test("a closed item offers Reopen instead", () => {
+    const done = { ...hostile, status: "resolved" as const };
     const html = renderToString(
       <FeedbackAdmin
         {...props({
-          filter: { path: "/pricing", status: "open" },
-          pageCopy: { path: "/pricing", count: 1, agent: "all of it" },
+          opened: { item: done, entries: [], agent: "", github: "" },
         })}
       />,
     );
-    expect(html).toContain('data-feedback-copy="bf-copy-page"');
-    expect(html).toContain("Copy all open as agent instructions");
+    expect(html).toContain('name="action" value="open"');
+    expect(html).not.toContain('value="reply_resolve"');
+  });
+
+  test("a page filter from a digest link shows, with a way to drop it", () => {
+    const html = renderToString(
+      <FeedbackAdmin {...props({ path: "/pricing", q: "hero" })} />,
+    );
+    expect(html).toContain("/pricing ×");
+    expect(html).toContain('href="/admin/feedback?q=hero"');
+    expect(html).toContain('name="path" value="/pricing"');
   });
 
   test("says so when nothing matches", () => {
-    const html = renderToString(<FeedbackAdmin {...props({ items: [] })} />);
+    const html = renderToString(
+      <FeedbackAdmin {...props({ rows: [], opened: null })} />,
+    );
     expect(html).toContain("No feedback matches this filter.");
+    expect(html).toContain("Nothing to open.");
+  });
+});
+
+describe("waitingLine", () => {
+  test("says who it's waiting on, or what last happened", () => {
+    expect(waitingLine(item())).toBe("Sam · pin · 3 drawings");
+    expect(waitingLine(generalItem())).toBe("Sam · from /about");
+    expect(waitingLine(item({ thread: { replies: 1, last: reply() } }))).toBe(
+      "Waiting on Sam",
+    );
+    const fromSam = reply({
+      author: { name: "Sam", verified: false, admin: false },
+    });
+    expect(waitingLine(item({ thread: { replies: 1, last: fromSam } }))).toBe(
+      "Sam replied",
+    );
+    const reopened = {
+      ...fromSam,
+      kind: "status",
+      status: "open",
+    } as ThreadEntry;
+    expect(waitingLine(item({ thread: { replies: 0, last: reopened } }))).toBe(
+      "Reopened by Sam",
+    );
+  });
+
+  test("inboxUrl keeps the view, search and page", () => {
+    expect(inboxUrl({ view: "open", q: "", path: null })).toBe(
+      "/admin/feedback",
+    );
+    expect(inboxUrl({ view: "done", q: "a b", path: "/x" }, 4)).toBe(
+      "/admin/feedback?view=done&q=a+b&path=%2Fx&id=4",
+    );
   });
 });

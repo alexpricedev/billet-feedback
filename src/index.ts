@@ -1,4 +1,4 @@
-export type { AdminItem, AdminPageProps } from "./admin";
+export type { AdminOpened, AdminPageProps, AdminRow } from "./admin";
 export {
   DIGEST_TO_ENV_VAR,
   FEEDBACK_ENV_VAR,
