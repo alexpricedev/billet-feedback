@@ -144,10 +144,11 @@ export const openGeneralNotes = async (
   const rows = (await db`
     SELECT * FROM feedback_item
     WHERE kind = 'general' AND status = 'open'
-    ORDER BY id
+    ORDER BY id DESC
     LIMIT 200
   `) as Row[];
-  return rows.map((row) => toItem(row, owner) as GeneralItem);
+  // The newest 200, shown oldest first: a note just sent is always among them.
+  return rows.reverse().map((row) => toItem(row, owner) as GeneralItem);
 };
 
 /**

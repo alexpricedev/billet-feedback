@@ -126,6 +126,9 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
   let focusedId: number | null = null;
   // Form values survive re-renders of the panel.
   let comment = "";
+  // A note being written when an edit of an older item started: put back
+  // in the box when that edit ends, so starting an edit never loses it.
+  let heldComment: string | null = null;
   let guestName = "";
   // Focus the comment box once, when composing starts, not on every render.
   let focusComment = false;
@@ -853,7 +856,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
       { class: "bf-hint" },
       "Click the part of the page your feedback is about. Press Esc to go back.",
     ),
-    button("Back", stopPointing),
+    confirmingDiscard ? confirmDiscardFooter() : button("Back", stopPointing),
   ];
 
   const toolButton = (t: Tool, label: string) =>
@@ -1005,9 +1008,12 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
     cancelDraft();
   }
 
+  /** A note set aside for an edit. Cancelling the edit keeps it; closing doesn't. */
+  const hasHeldNote = () => (heldComment ?? "").trim() !== "";
+
   /** Close, unless that would lose work: then ask first. */
   function requestClose() {
-    if (isDirty()) {
+    if (isDirty() || hasHeldNote()) {
       confirmingDiscard = "close";
       minimised = false;
       render();
@@ -1518,9 +1524,24 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
 
   // --- Open, close, cancel -------------------------------------------------
 
+  /** Keep a half-written note aside while an older item is edited. */
+  function holdUnsentNote() {
+    if (mode === "browsing" && heldComment === null && comment.trim() !== "") {
+      heldComment = comment;
+    }
+  }
+
+  /** The text box's contents once an edit ends: the held note, if any. */
+  function takeHeldNote(): string {
+    const text = heldComment ?? "";
+    heldComment = null;
+    return text;
+  }
+
   /** Open one of your own items in the composer, drawings and all. */
   function startEdit(p: Placed) {
     if (!p.element?.isConnected) return;
+    holdUnsentNote();
     selected = null;
     hideTextEditor();
     stopPicking();
@@ -1550,6 +1571,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
 
   /** Open one of your own general notes to change its words. */
   function startEditNote(note: GeneralItem) {
+    holdUnsentNote();
     selected = null;
     hideTextEditor();
     stopPicking();
@@ -1591,7 +1613,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
       editOriginal = null;
       draft = null;
       tool = null;
-      comment = "";
+      comment = takeHeldNote();
       focusedId = id;
       mode = "browsing";
       setStatus("Your changes were saved.");
@@ -1633,8 +1655,10 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
 
   function cancelDraft() {
     confirmingDiscard = null;
+    // Cancelling an edit puts back the note that was being written before it.
+    comment = editOriginal ? takeHeldNote() : "";
+    heldComment = null;
     editOriginal = null;
-    comment = "";
     selected = null;
     editingId = null;
     confirmDeleteId = null;
@@ -1682,6 +1706,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
     confirmingDiscard = null;
     editOriginal = null;
     comment = "";
+    heldComment = null;
     minimised = false;
     editingId = null;
     confirmDeleteId = null;
@@ -1715,7 +1740,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
   window.addEventListener(
     "beforeunload",
     (event) => {
-      if (!isDirty()) return;
+      if (!isDirty() && !hasHeldNote()) return;
       event.preventDefault();
       // Older browsers need this set to show their prompt.
       event.returnValue = "";

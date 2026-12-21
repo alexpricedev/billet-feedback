@@ -1118,4 +1118,51 @@ describe("the overlay: general notes", () => {
     expect(overlay.root.textContent).toContain("Who signs off the final copy?");
     overlay.destroy();
   });
+
+  test("editing an older note keeps the one being written", async () => {
+    const { overlay, buttonNamed, write, comment } = await opened();
+    write("A new question");
+
+    buttonNamed("Edit")?.click();
+    expect(comment()).toBe("Who signs off the copy?");
+    buttonNamed("Cancel")?.click();
+    // Cancelling the edit asks nothing and puts the new question back.
+    expect(overlay.root.textContent).not.toContain("Discard your changes?");
+    expect(overlay.state.mode).toBe("browsing");
+    expect(comment()).toBe("A new question");
+
+    buttonNamed("Edit")?.click();
+    write("Who signs off the final copy?");
+    buttonNamed("Save changes")?.click();
+    await settle();
+    expect(overlay.state.mode).toBe("browsing");
+    expect(comment()).toBe("A new question");
+
+    // Closing mid-edit would lose the held question, so it asks.
+    buttonNamed("Edit")?.click();
+    (
+      overlay.root.querySelector(
+        'button[aria-label="Close feedback"]',
+      ) as HTMLButtonElement
+    ).click();
+    expect(overlay.root.textContent).toContain("Discard your changes?");
+    overlay.destroy();
+  });
+
+  test("closing while pointing asks first, and the question can be answered", async () => {
+    const { overlay, buttonNamed, write } = await opened();
+    write("Too small");
+    buttonNamed("Point at the page")?.click();
+    expect(overlay.state.mode).toBe("picking");
+
+    (
+      overlay.root.querySelector(
+        'button[aria-label="Close feedback"]',
+      ) as HTMLButtonElement
+    ).click();
+    expect(overlay.root.textContent).toContain("Discard your changes?");
+    buttonNamed("Discard")?.click();
+    expect(overlay.state.mode).toBe("closed");
+    overlay.destroy();
+  });
 });

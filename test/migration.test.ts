@@ -103,6 +103,17 @@ describe("general notes migration", () => {
     expect(await openItemsForPath(db, "/about")).toEqual([]);
   });
 
+  test("past 200 open notes, the newest 200 show, oldest first", async () => {
+    await truncate();
+    await db`
+      INSERT INTO feedback_item (kind, path, viewport_width, comment, guest_name)
+      SELECT 'general', '/', 1, 'note ' || n, 'Sam' FROM generate_series(1, 205) AS n`;
+    const notes = await openGeneralNotes(db);
+    expect(notes).toHaveLength(200);
+    expect(notes[0]?.comment).toBe("note 6");
+    expect(notes.at(-1)?.comment).toBe("note 205");
+  });
+
   test("rows from before it are pins; down drops general notes and runs twice", async () => {
     await truncate();
     await downGeneral(db);
