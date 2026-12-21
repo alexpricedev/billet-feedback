@@ -147,7 +147,8 @@ export const initInbox = (doc: Document = document): void => {
     const data = new FormData(reply);
     data.set("action", "reply");
     data.set("body", text);
-    void fetch(reply.action, {
+    // Not reply.action: the buttons are named "action", which shadows it.
+    void fetch(reply.getAttribute("action") ?? window.location.href, {
       method: "POST",
       credentials: "same-origin",
       headers: { Accept: "application/json" },

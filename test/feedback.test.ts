@@ -726,7 +726,9 @@ describe("handlers", () => {
       );
       const replies = calls.rendered.at(-1) as AdminPageProps;
       expect(replies.rows.map((r) => r.item.id)).toEqual([1]);
-      expect(replies.counts.replies).toBe(1);
+      // Listing it opened it, so it's no longer counted as unread.
+      expect(replies.counts.replies).toBe(0);
+      expect(replies.rows[0]?.unread).toBe(false);
     });
 
     const statusPost = (

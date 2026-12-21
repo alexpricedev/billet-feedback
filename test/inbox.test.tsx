@@ -130,6 +130,7 @@ describe("the admin inbox script", () => {
     );
     await Bun.sleep(5);
     expect(sent).toHaveLength(1);
+    expect(sent[0]?.url).toBe("/admin/feedback/thread");
     expect(sent[0]?.accept).toBe("application/json");
     expect(sent[0]?.body.get("body")).toBe("On it.");
     expect(sent[0]?.body.get("action")).toBe("reply");

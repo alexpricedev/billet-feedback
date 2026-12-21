@@ -674,10 +674,7 @@ export const createFeedback = <R extends Request = Request>(
     if (!gate.ok) return gate.response;
 
     const inbox = readInbox(url);
-    const [found, counts] = await Promise.all([
-      listInbox(db, inbox),
-      inboxCounts(db),
-    ]);
+    const found = await listInbox(db, inbox);
     const items = await withSummaries(
       db,
       found.map((row) => row.item),
@@ -686,6 +683,8 @@ export const createFeedback = <R extends Request = Request>(
     const openedId = inbox.id ?? items[0]?.id ?? null;
     const thread = openedId ? await threadFor(db, openedId) : null;
     if (thread) await markAdminSeen(db, thread.item.id);
+    // Counted after opening, so the item on screen isn't counted as unread.
+    const counts = await inboxCounts(db);
 
     // Each row's agent text carries its thread, for copying several at once.
     const threads = await entriesFor(

@@ -285,6 +285,8 @@ const Row = (props: { row: AdminRow; page: AdminPageProps }): JSX.Element => {
 
 const Message = (props: {
   name: string;
+  /** The name alone, without "(not signed in)", for the initials. */
+  initialsOf: string;
   team: boolean;
   at: string;
   text: string;
@@ -294,7 +296,7 @@ const Message = (props: {
       className={props.team ? "bf-avatar bf-avatar-team" : "bf-avatar"}
       aria-hidden="true"
     >
-      {props.name
+      {props.initialsOf
         .split(/[\s@._-]+/)
         .filter(Boolean)
         .slice(0, 2)
@@ -356,6 +358,7 @@ const Opened = (props: {
       <ol className="bf-thread" aria-label="Conversation">
         <Message
           name={authorLabel(item.author)}
+          initialsOf={item.author.name}
           team={false}
           at={item.createdAt}
           text={item.comment}
@@ -369,6 +372,7 @@ const Opened = (props: {
                   ? entry.author.name
                   : authorLabel(entry.author)
               }
+              initialsOf={entry.author.name}
               team={entry.author.admin}
               at={entry.createdAt}
               text={entry.body}

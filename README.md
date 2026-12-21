@@ -502,7 +502,7 @@ To change the time, pass `schedule` (a cron expression) and `timeZone` (an IANA 
 - **The opened item** shows the page and element it's pinned to, then the thread, then a reply box with:
   - **Reply**, and **Reply and resolve**
   - **Resolve** and **Won't fix**, which also send anything typed in the box; on a closed item, **Reopen**
-  - **Copy for agent**, **Copy as GitHub issue** and **Open on the page**
+  - **Copy for agent**, **Copy as GitHub ticket** and **Open on the page**
 - **Several at once.** Tick rows to **Resolve ticked**, or to **Copy as one agent brief**: the ticked items' agent text, one after another, for one coding session.
 - **Keys:** **J** and **K** move between items, **R** resolves, **W** marks won't fix, **C** copies for an agent, **X** ticks, **/** searches.
 

@@ -902,7 +902,8 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
     const open: FeedbackItem[] = [...placed.map((p) => p.item), ...notes];
     const isReply = (i: FeedbackItem) => i.thread?.last?.kind === "reply";
     return {
-      done: done.filter((i) => i.unseen).length,
+      // Each item counts once: by what last happened to it.
+      done: done.filter((i) => i.unseen && !isReply(i)).length,
       replies: [...open, ...done].filter((i) => i.unseen && isReply(i)).length,
       reopened: open.filter(
         (i) =>
