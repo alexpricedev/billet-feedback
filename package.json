@@ -26,6 +26,11 @@
       "import": "./src/migration-general.ts",
       "default": "./src/migration-general.ts"
     },
+    "./migration-threads": {
+      "types": "./src/migration-threads.ts",
+      "import": "./src/migration-threads.ts",
+      "default": "./src/migration-threads.ts"
+    },
     "./config": {
       "types": "./src/config.ts",
       "import": "./src/config.ts",

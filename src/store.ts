@@ -1,5 +1,6 @@
 import { CryptoHasher, type SQL } from "bun";
 import type {
+  EntryAuthor,
   FeedbackItem,
   FeedbackKind,
   FeedbackStatus,
@@ -8,6 +9,9 @@ import type {
   PinItem,
   Rect,
   Shape,
+  Thread,
+  ThreadEntry,
+  ThreadSummary,
 } from "./shared";
 
 // Reads and writes for feedback_item. JSON columns are bound as text and cast
@@ -36,6 +40,25 @@ export type Row = {
   created_at: Date;
   updated_at: Date;
   edited_at: Date | null;
+  /** From the threads migration on. */
+  closed_at?: Date | null;
+  last_activity_at?: Date;
+  admin_seen_at?: Date | null;
+};
+
+export type EntryRow = {
+  id: string | number | bigint;
+  item_id: string | number | bigint;
+  kind: "reply" | "status";
+  body: string | null;
+  status: FeedbackStatus | null;
+  user_id: string | null;
+  user_label: string | null;
+  guest_name: string | null;
+  session_hash: string | null;
+  by_admin: boolean;
+  created_at: Date;
+  notified_at: Date | null;
 };
 
 /** Who is asking, for "is this mine?". Either part may be missing. */
@@ -71,6 +94,10 @@ export const toItem = (row: Row, owner: Owner | null = null): FeedbackItem => {
     updatedAt: new Date(row.updated_at).toISOString(),
     editedAt: row.edited_at ? new Date(row.edited_at).toISOString() : null,
     mine: row.status === "open" && isMine(row, owner),
+    closedAt: row.closed_at ? new Date(row.closed_at).toISOString() : null,
+    lastActivityAt: new Date(
+      row.last_activity_at ?? row.updated_at,
+    ).toISOString(),
   };
   // A row from before the general-notes migration has no kind: it's a pin.
   if (row.kind === "general") return { ...base, kind: "general" };
@@ -179,6 +206,13 @@ export const updateOwnItem = async (
       updated_at = now()
     WHERE id = ${change.id}
       AND status = 'open'
+      -- Once someone has replied, the comment is part of a conversation:
+      -- changing it would leave the replies answering text that's gone, and
+      -- deleting it would delete the replies with it.
+      AND NOT EXISTS (
+        SELECT 1 FROM feedback_entry e
+        WHERE e.item_id = feedback_item.id AND e.kind = 'reply'
+      )
       AND (
         (${userId}::text IS NOT NULL AND user_id = ${userId})
         OR (${sessionHash}::text IS NOT NULL AND session_hash = ${sessionHash})
@@ -199,6 +233,13 @@ export const deleteOwnItem = async (
     DELETE FROM feedback_item
     WHERE id = ${id}
       AND status = 'open'
+      -- Once someone has replied, the comment is part of a conversation:
+      -- changing it would leave the replies answering text that's gone, and
+      -- deleting it would delete the replies with it.
+      AND NOT EXISTS (
+        SELECT 1 FROM feedback_entry e
+        WHERE e.item_id = feedback_item.id AND e.kind = 'reply'
+      )
       AND (
         (${userId}::text IS NOT NULL AND user_id = ${userId})
         OR (${sessionHash}::text IS NOT NULL AND session_hash = ${sessionHash})
@@ -251,16 +292,355 @@ export const pathsWithFeedback = async (
   }));
 };
 
-/** True when a row was changed. */
+/**
+ * Set an item's status from the admin, recording it in the item's thread.
+ * True when the item exists.
+ */
 export const setStatus = async (
   db: SQL,
   id: number,
   status: FeedbackStatus,
-): Promise<boolean> => {
+  by: EntryWriter = { system: true, admin: true },
+): Promise<boolean> => (await addToThread(db, id, by, { status })) !== null;
+
+// --- Threads -----------------------------------------------------------------
+
+const entryAuthor = (row: EntryRow): EntryAuthor => {
+  if (row.user_id !== null || row.by_admin) {
+    return {
+      name: row.user_label ?? (row.by_admin ? "Admin" : "Unknown user"),
+      verified: true,
+      admin: row.by_admin,
+    };
+  }
+  return { name: row.guest_name ?? "Guest", verified: false, admin: false };
+};
+
+export const toEntry = (
+  row: EntryRow,
+  owner: Owner | null = null,
+): ThreadEntry => {
+  const base = {
+    id: Number(row.id),
+    itemId: Number(row.item_id),
+    author: entryAuthor(row),
+    createdAt: new Date(row.created_at).toISOString(),
+    mine: isMine(row as unknown as Row, owner),
+  };
+  if (row.kind === "status") {
+    return { ...base, kind: "status", status: row.status ?? "open" };
+  }
+  return { ...base, kind: "reply", body: row.body ?? "" };
+};
+
+/** Who is writing in a thread. A status change from the admin form may have no user. */
+export type EntryWriter = (Author | { system: true }) & { admin: boolean };
+
+/**
+ * Add to an item's thread: a reply, a status change, or both (the reply
+ * first, as in "Reply and resolve"). A status the item already has adds
+ * nothing. Null when there's no such item. Who may do what is the caller's
+ * to check.
+ */
+export const addToThread = async (
+  db: SQL,
+  itemId: number,
+  writer: EntryWriter,
+  change: { body?: string | null; status?: FeedbackStatus | null },
+): Promise<ThreadEntry[] | null> => {
+  const userId = "userId" in writer ? writer.userId : null;
+  const userLabel = "userId" in writer ? writer.userLabel : null;
+  const guestName = "guestName" in writer ? writer.guestName : null;
+  const sessionHash = "sessionHash" in writer ? writer.sessionHash : null;
+  const body = change.body ?? null;
+  const status = change.status ?? null;
+  // One statement, so the item and its entries can't disagree, with no
+  // transaction for a fork's pool to get wrong.
   const rows = (await db`
-    UPDATE feedback_item SET status = ${status}, updated_at = now()
-    WHERE id = ${id}
-    RETURNING id
-  `) as { id: unknown }[];
-  return rows.length > 0;
+    WITH cur AS (
+      SELECT id, status FROM feedback_item WHERE id = ${itemId} FOR UPDATE
+    ), changed AS (
+      SELECT ${status}::text AS status FROM cur
+      WHERE ${status}::text IS NOT NULL AND cur.status <> ${status}::text
+    ), item AS (
+      UPDATE feedback_item f SET
+        status = COALESCE((SELECT status FROM changed), f.status),
+        closed_at = CASE
+          WHEN NOT EXISTS (SELECT 1 FROM changed) THEN f.closed_at
+          WHEN (SELECT status FROM changed) = 'open' THEN NULL
+          ELSE now() END,
+        last_activity_at = now(),
+        updated_at = now(),
+        -- What an admin writes is already seen by the admins.
+        admin_seen_at = CASE WHEN ${writer.admin} THEN now()
+          ELSE f.admin_seen_at END
+      FROM cur WHERE f.id = cur.id
+      RETURNING f.id
+    ), added AS (
+      INSERT INTO feedback_entry (
+        item_id, kind, body, status,
+        user_id, user_label, guest_name, session_hash, by_admin
+      )
+      SELECT item.id, v.kind, v.body, v.status,
+        ${userId}, ${userLabel}, ${guestName}, ${sessionHash}, ${writer.admin}
+      FROM item, (VALUES
+        (1, 'reply', ${body}::text, NULL::text),
+        (2, 'status', NULL::text, (SELECT status FROM changed))
+      ) AS v (ord, kind, body, status)
+      WHERE (v.kind = 'reply' AND v.body IS NOT NULL)
+        OR (v.kind = 'status' AND v.status IS NOT NULL)
+      ORDER BY v.ord
+      RETURNING *
+    )
+    SELECT 'item' AS what, NULL::bigint AS id FROM item
+    UNION ALL
+    SELECT 'entry', id FROM added
+  `) as { what: string; id: unknown }[];
+  if (!rows.some((r) => r.what === "item")) return null;
+  const ids = rows.filter((r) => r.what === "entry").map((r) => Number(r.id));
+  if (ids.length === 0) return [];
+  const entries = (await db`
+    SELECT * FROM feedback_entry
+    WHERE item_id = ${itemId} AND id >= ${Math.min(...ids)}
+      AND id <= ${Math.max(...ids)}
+    ORDER BY id
+  `) as EntryRow[];
+  const owner: Owner = { userId, sessionHash };
+  return entries.map((row) => toEntry(row, owner));
+};
+
+/** An item and its whole thread, oldest first. Null when there's no such item. */
+export const threadFor = async (
+  db: SQL,
+  itemId: number,
+  owner: Owner | null = null,
+): Promise<Thread | null> => {
+  const [row] = (await db`
+    SELECT * FROM feedback_item WHERE id = ${itemId}
+  `) as Row[];
+  if (!row) return null;
+  const entries = (await db`
+    SELECT * FROM feedback_entry WHERE item_id = ${itemId} ORDER BY id
+  `) as EntryRow[];
+  return {
+    item: toItem(row, owner),
+    entries: entries.map((entry) => toEntry(entry, owner)),
+  };
+};
+
+/**
+ * Reply counts and the latest entry for several items, for lists. The ids are
+ * bound as one string: Billet's guarded pool refuses arrays.
+ */
+export const threadSummaries = async (
+  db: SQL,
+  itemIds: number[],
+  owner: Owner | null = null,
+): Promise<Map<number, ThreadSummary>> => {
+  const summaries = new Map<number, ThreadSummary>();
+  for (const id of itemIds) summaries.set(id, { replies: 0, last: null });
+  if (itemIds.length === 0) return summaries;
+  const ids = itemIds.map((id) => String(Math.trunc(id))).join(",");
+  const counts = (await db`
+    SELECT item_id, count(*)::int AS replies FROM feedback_entry
+    WHERE item_id = ANY(string_to_array(${ids}, ',')::bigint[])
+      AND kind = 'reply'
+    GROUP BY item_id
+  `) as { item_id: unknown; replies: number }[];
+  for (const c of counts) {
+    const summary = summaries.get(Number(c.item_id));
+    if (summary) summary.replies = Number(c.replies);
+  }
+  const latest = (await db`
+    SELECT DISTINCT ON (item_id) * FROM feedback_entry
+    WHERE item_id = ANY(string_to_array(${ids}, ',')::bigint[])
+    ORDER BY item_id, id DESC
+  `) as EntryRow[];
+  for (const row of latest) {
+    const summary = summaries.get(Number(row.item_id));
+    if (summary) summary.last = toEntry(row, owner);
+  }
+  return summaries;
+};
+
+/** Items with their thread summaries attached. */
+export const withSummaries = async <T extends FeedbackItem>(
+  db: SQL,
+  items: T[],
+  owner: Owner | null = null,
+): Promise<T[]> => {
+  const summaries = await threadSummaries(
+    db,
+    items.map((i) => i.id),
+    owner,
+  );
+  return items.map((i) => ({ ...i, thread: summaries.get(i.id) }));
+};
+
+/**
+ * True when the person wrote the item, whatever its status: unlike `mine`,
+ * which is only for items they may still edit. Null when there's no such item.
+ */
+export const isAuthor = async (
+  db: SQL,
+  itemId: number,
+  owner: Owner,
+): Promise<boolean | null> => {
+  const [row] = (await db`
+    SELECT user_id, session_hash FROM feedback_item WHERE id = ${itemId}
+  `) as Row[];
+  return row ? isMine(row, owner) : null;
+};
+
+/** Resolved and won't-fix items from every page, most recently closed first. */
+export const closedItems = async (
+  db: SQL,
+  owner: Owner | null = null,
+  limit = 50,
+): Promise<FeedbackItem[]> => {
+  const rows = (await db`
+    SELECT * FROM feedback_item
+    WHERE status <> 'open'
+    ORDER BY closed_at DESC NULLS LAST, id DESC
+    LIMIT ${limit}
+  `) as Row[];
+  return rows.map((row) => toItem(row, owner));
+};
+
+/** The key a person's "last seen" time is kept under. Null for nobody. */
+export const viewerKey = (owner: Owner | null): string | null => {
+  if (owner?.userId) return `u:${owner.userId}`;
+  if (owner?.sessionHash) return `s:${owner.sessionHash}`;
+  return null;
+};
+
+/** When this person last looked at the panel, or null if never. */
+export const seenAt = async (db: SQL, viewer: string): Promise<Date | null> => {
+  const [row] = (await db`
+    SELECT seen_at FROM feedback_seen WHERE viewer = ${viewer}
+  `) as { seen_at: Date }[];
+  return row ? new Date(row.seen_at) : null;
+};
+
+/** Note that this person has seen everything up to now. */
+export const markSeen = async (db: SQL, viewer: string): Promise<void> => {
+  await db`
+    INSERT INTO feedback_seen (viewer, seen_at) VALUES (${viewer}, now())
+    ON CONFLICT (viewer) DO UPDATE SET seen_at = now()
+  `;
+};
+
+/** Note that an admin has opened an item in the inbox. */
+export const markAdminSeen = async (db: SQL, itemId: number): Promise<void> => {
+  await db`UPDATE feedback_item SET admin_seen_at = now() WHERE id = ${itemId}`;
+};
+
+// --- The admin inbox ---------------------------------------------------------
+
+/** The inbox's filters: open items, those with news, one kind, or closed. */
+export const INBOX_VIEWS = [
+  "open",
+  "replies",
+  "pins",
+  "general",
+  "done",
+] as const;
+export type InboxView = (typeof INBOX_VIEWS)[number];
+
+export const isInboxView = (value: unknown): value is InboxView =>
+  typeof value === "string" &&
+  (INBOX_VIEWS as readonly string[]).includes(value);
+
+export interface InboxRow {
+  item: FeedbackItem;
+  /** Something happened, or it arrived, since an admin last opened it. */
+  unread: boolean;
+}
+
+/** Search text as a LIKE pattern, with its own % and _ taken literally. */
+const likePattern = (text: string): string =>
+  `%${text.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+
+/** Items for the inbox, latest activity first. */
+export const listInbox = async (
+  db: SQL,
+  filter: {
+    view: InboxView;
+    q?: string | null;
+    path?: string | null;
+    limit?: number;
+  },
+): Promise<InboxRow[]> => {
+  const query = filter.q ? likePattern(filter.q) : null;
+  const path = filter.path ?? null;
+  const limit = filter.limit ?? 200;
+  const rows = (await db`
+    SELECT f.*,
+      (f.admin_seen_at IS NULL OR f.last_activity_at > f.admin_seen_at)
+        AS unread
+    FROM feedback_item f
+    WHERE CASE ${filter.view}::text
+        WHEN 'open' THEN f.status = 'open'
+        WHEN 'pins' THEN f.status = 'open' AND f.kind = 'pin'
+        WHEN 'general' THEN f.status = 'open' AND f.kind = 'general'
+        WHEN 'done' THEN f.status <> 'open'
+        WHEN 'replies' THEN f.status = 'open' AND EXISTS (
+          SELECT 1 FROM feedback_entry e
+          WHERE e.item_id = f.id AND NOT e.by_admin
+            AND (f.admin_seen_at IS NULL OR e.created_at > f.admin_seen_at)
+        )
+        ELSE false END
+      AND (${path}::text IS NULL OR f.path = ${path}::text)
+      AND (${query}::text IS NULL
+        OR f.comment ILIKE ${query}::text
+        OR f.path ILIKE ${query}::text
+        OR f.user_label ILIKE ${query}::text
+        OR f.guest_name ILIKE ${query}::text
+        OR EXISTS (
+          SELECT 1 FROM feedback_entry e
+          WHERE e.item_id = f.id AND e.body ILIKE ${query}::text
+        ))
+    ORDER BY f.last_activity_at DESC, f.id DESC
+    LIMIT ${limit}
+  `) as (Row & { unread: boolean })[];
+  return rows.map((row) => ({ item: toItem(row), unread: !!row.unread }));
+};
+
+/** The counts on the inbox's Open and New replies chips. */
+export const inboxCounts = async (
+  db: SQL,
+): Promise<{ open: number; replies: number }> => {
+  const [row] = (await db`
+    SELECT
+      count(*) FILTER (WHERE f.status = 'open')::int AS open,
+      count(*) FILTER (WHERE f.status = 'open' AND EXISTS (
+        SELECT 1 FROM feedback_entry e
+        WHERE e.item_id = f.id AND NOT e.by_admin
+          AND (f.admin_seen_at IS NULL OR e.created_at > f.admin_seen_at)
+      ))::int AS replies
+    FROM feedback_item f
+  `) as { open: number; replies: number }[];
+  return { open: Number(row?.open ?? 0), replies: Number(row?.replies ?? 0) };
+};
+
+/** Every item's thread entries, oldest first, for several items at once. */
+export const entriesFor = async (
+  db: SQL,
+  itemIds: number[],
+): Promise<Map<number, ThreadEntry[]>> => {
+  const found = new Map<number, ThreadEntry[]>();
+  if (itemIds.length === 0) return found;
+  const ids = itemIds.map((id) => String(Math.trunc(id))).join(",");
+  const rows = (await db`
+    SELECT * FROM feedback_entry
+    WHERE item_id = ANY(string_to_array(${ids}, ',')::bigint[])
+    ORDER BY item_id, id
+  `) as EntryRow[];
+  for (const row of rows) {
+    const id = Number(row.item_id);
+    const list = found.get(id) ?? [];
+    list.push(toEntry(row));
+    found.set(id, list);
+  }
+  return found;
 };

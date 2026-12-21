@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { down } from "../src/migration";
 import { down as downGeneral, up as upGeneral } from "../src/migration-general";
+import { down as downThreads } from "../src/migration-threads";
 import { insertItem, openGeneralNotes, openItemsForPath } from "../src/store";
 import { newFeedback, newGeneral } from "./fixtures";
 import { db, resetSchema, truncate } from "./helpers";
@@ -27,6 +28,8 @@ describe("migration", () => {
       ORDER BY indexname`;
     expect(indexes.map((r: { indexname: string }) => r.indexname)).toEqual([
       "feedback_item_pkey",
+      "idx_feedback_item_activity",
+      "idx_feedback_item_closed",
       "idx_feedback_item_created_at",
       "idx_feedback_item_general_open",
       "idx_feedback_item_path_status",
@@ -59,6 +62,7 @@ describe("migration", () => {
   });
 
   test("down drops the table and is safe to run twice", async () => {
+    await downThreads(db);
     await down(db);
     await down(db);
     const [table] = await db`SELECT to_regclass('feedback_item') AS name`;

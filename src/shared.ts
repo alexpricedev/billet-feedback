@@ -8,8 +8,14 @@ export const PATHS = {
   items: "/feedback/api/items",
   /** An author changing or deleting their own open item. */
   itemEdit: "/feedback/api/items/edit",
+  /** An item's thread: GET to read it, POST to reply or change its status. */
+  thread: "/feedback/api/thread",
+  /** POST when the panel closes: everything up to now has been seen. */
+  seen: "/feedback/api/seen",
   admin: "/admin/feedback",
   adminStatus: "/admin/feedback/status",
+  /** A reply from the admin, a status change, or both. */
+  adminThread: "/admin/feedback/thread",
 } as const;
 
 /** Where the Feedback button sits. The panel opens on the same side. */
@@ -52,6 +58,7 @@ export const LIMITS = {
   selector: 1000,
   textSnippet: 120,
   comment: 5000,
+  reply: 5000,
   guestName: 80,
   shapes: 30,
   shapeText: 300,
@@ -139,6 +146,14 @@ interface FeedbackItemBase {
   editedAt: string | null;
   /** True when the person asking wrote it and may still edit it. */
   mine?: boolean;
+  /** When it was resolved or marked won't fix; null while open. */
+  closedAt: string | null;
+  /** Its latest reply or status change, or when it was written. */
+  lastActivityAt: string;
+  /** Its replies and status changes, summed up, where a list needs them. */
+  thread?: ThreadSummary;
+  /** Changed by someone else since the person asking last looked. */
+  unseen?: boolean;
 }
 
 export type PinItem = FeedbackItemBase & { kind: "pin" } & PinTarget;
@@ -153,7 +168,64 @@ export interface PageItems {
   items: PinItem[];
   /** Open general notes from every page, oldest first. */
   notes: GeneralItem[];
+  /** Resolved and won't-fix items from every page, most recently closed first. */
+  done: FeedbackItem[];
+  /** When the person asking last looked at the panel, or null if never. */
+  seenAt: string | null;
 }
+
+/** Who wrote a reply or changed a status. */
+export interface EntryAuthor extends FeedbackAuthor {
+  /** Written from the admin, or by a platform admin: shown as the site's team. */
+  admin: boolean;
+}
+
+interface ThreadEntryBase {
+  id: number;
+  itemId: number;
+  author: EntryAuthor;
+  createdAt: string;
+  /** True when the person asking wrote it. */
+  mine?: boolean;
+}
+
+/** A reply in an item's thread. */
+export type ReplyEntry = ThreadEntryBase & { kind: "reply"; body: string };
+/** A status change, shown in the thread as a one-line event. */
+export type StatusEntry = ThreadEntryBase & {
+  kind: "status";
+  status: FeedbackStatus;
+};
+export type ThreadEntry = ReplyEntry | StatusEntry;
+
+/** An item and everything said or done about it since, oldest first. */
+export interface Thread {
+  item: FeedbackItem;
+  entries: ThreadEntry[];
+}
+
+/** What GET and POST /feedback/api/thread answer. */
+export interface ThreadResponse {
+  thread: Thread;
+  /** The person asking may mark it done or reopen it: its author, or an admin. */
+  canChangeStatus: boolean;
+}
+
+/** What a list shows about a thread without loading it. */
+export interface ThreadSummary {
+  replies: number;
+  /** The latest reply or status change, or null when there's none. */
+  last: ThreadEntry | null;
+}
+
+/** Up to two initials for an avatar, from a name or an email address. */
+export const initialsOf = (name: string): string =>
+  name
+    .split(/[\s@._-]+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() ?? "")
+    .join("") || "?";
 
 /** How an author is shown everywhere: guests always carry "(not signed in)". */
 export const authorLabel = (author: FeedbackAuthor): string =>
@@ -166,6 +238,10 @@ export interface SessionInfo {
   csrfToken: string;
   /** For editing or deleting your own items. */
   editToken: string;
+  /** For replying, or marking an item done or reopening it. */
+  threadToken: string;
+  /** For noting that the panel has been looked at. */
+  seenToken: string;
   /** A proof-of-work challenge to solve before posting, or null. */
   captcha: CaptchaChallenge | null;
 }

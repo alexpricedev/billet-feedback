@@ -1,34 +1,58 @@
 import type { SQL } from "bun";
-import type { AdminItem, AdminPageProps } from "./admin";
-import { feedbackEnabled } from "./config";
 import {
-  pageToAgentInstructions,
-  toAgentInstructions,
-  toGitHubIssue,
-} from "./format";
+  type AdminPageProps,
+  type AdminRow,
+  inboxUrl,
+  waitingLine,
+} from "./admin";
+import { feedbackEnabled } from "./config";
+import { toAgentInstructions, toGitHubIssue } from "./format";
 import {
   type CaptchaChallenge,
   CSRF_HEADER,
-  type FeedbackStatus,
+  type FeedbackItem,
   isStatus,
   LIMITS,
   PATHS,
   type PageItems,
   type SessionInfo,
+  STATUS_LABELS,
+  type ThreadResponse,
 } from "./shared";
 import {
+  addToThread,
+  closedItems,
   deleteOwnItem,
+  type EntryWriter,
+  entriesFor,
   hashSession,
+  type InboxView,
+  inboxCounts,
   insertItem,
-  listItems,
+  isAuthor,
+  isInboxView,
+  listInbox,
+  markAdminSeen,
+  markSeen,
   type Owner,
   openGeneralNotes,
   openItemsForPath,
-  pathsWithFeedback,
+  seenAt,
   setStatus,
+  threadFor,
   updateOwnItem,
+  viewerKey,
+  withSummaries,
 } from "./store";
-import { readPath, validateEdit, validateNewFeedback } from "./validate";
+import {
+  cleanLine,
+  cleanText,
+  readId,
+  readPath,
+  validateEdit,
+  validateNewFeedback,
+  validateThreadPost,
+} from "./validate";
 
 /** Who is making a request, as the fork reports it. */
 export interface FeedbackUser {
@@ -115,6 +139,43 @@ const methodNotAllowed = (allow: string) =>
 const redirect = (location: string) =>
   new Response(null, { status: 303, headers: { Location: location } });
 
+/** A JSON request body, or the error response to send instead. */
+const readJsonBody = async (
+  req: Request,
+): Promise<
+  { ok: true; value: unknown } | { ok: false; response: Response }
+> => {
+  const mediaType = (req.headers.get("content-type") ?? "")
+    .split(";")[0]
+    ?.trim()
+    .toLowerCase();
+  if (mediaType !== "application/json") {
+    return {
+      ok: false,
+      response: jsonError(
+        415,
+        "unsupported_media_type",
+        "Send application/json.",
+      ),
+    };
+  }
+  const text = await readCappedText(req, LIMITS.body);
+  if (text === null) {
+    return {
+      ok: false,
+      response: jsonError(413, "too_large", "That is too large to save."),
+    };
+  }
+  try {
+    return { ok: true, value: JSON.parse(text) };
+  } catch {
+    return {
+      ok: false,
+      response: jsonError(400, "invalid_json", "The body isn't valid JSON."),
+    };
+  }
+};
+
 /** Read a body as text, refusing anything over `limit` bytes. Null when too big. */
 const readCappedText = async (
   req: Request,
@@ -177,6 +238,12 @@ export const createFeedback = <R extends Request = Request>(
         "POST",
         PATHS.itemEdit,
       ),
+      threadToken: await config.csrfToken(
+        current.sessionId,
+        "POST",
+        PATHS.thread,
+      ),
+      seenToken: await config.csrfToken(current.sessionId, "POST", PATHS.seen),
       captcha:
         !current.user && captchaOn() && config.captcha
           ? config.captcha.issue()
@@ -204,11 +271,35 @@ export const createFeedback = <R extends Request = Request>(
       return jsonError(400, "invalid_path", "Pass ?path= with the page path.");
     }
     const owner = ownerOf(await config.readSession(req));
-    const [items, notes] = await Promise.all([
+    const viewer = viewerKey(owner);
+    const [pins, openNotes, closed, seen] = await Promise.all([
       openItemsForPath(db, path, owner),
       openGeneralNotes(db, owner),
+      closedItems(db, owner),
+      viewer ? seenAt(db, viewer) : Promise.resolve(null),
     ]);
-    const body: PageItems = { items, notes };
+    const [items, notes, done] = await Promise.all([
+      withSummaries(db, pins, owner),
+      withSummaries(db, openNotes, owner),
+      withSummaries(db, closed, owner),
+    ]);
+    // New to this person: something happened since they last looked, and
+    // they weren't the one who did it. Nothing is new on a first visit.
+    const markUnseen = <T extends FeedbackItem>(item: T): T => ({
+      ...item,
+      unseen:
+        seen !== null &&
+        Date.parse(item.lastActivityAt) > seen.getTime() &&
+        item.thread?.last !== null &&
+        item.thread?.last !== undefined &&
+        !item.thread.last.mine,
+    });
+    const body: PageItems = {
+      items: items.map(markUnseen),
+      notes: notes.map(markUnseen),
+      done: done.map(markUnseen),
+      seenAt: seen ? seen.toISOString() : null,
+    };
     return json(body);
   };
 
@@ -310,7 +401,7 @@ export const createFeedback = <R extends Request = Request>(
   // --- POST /feedback/api/items/edit ---------------------------------------
 
   /**
-   * An author changing or deleting their own item, while it is still open.
+   * An author changing or deleting their own item, while it is open and nobody has replied.
    * Signed-in authors are matched by user id; guests by their session.
    * Someone else's item, a closed one and a missing one all get the same 404.
    */
@@ -371,7 +462,7 @@ export const createFeedback = <R extends Request = Request>(
         jsonError(
           404,
           "not_found",
-          "That feedback can't be changed: it isn't yours, or it has been closed.",
+          "That feedback can't be changed: it isn't yours, it has been closed, or someone has replied to it.",
         );
 
       if (result.value.action === "delete") {
@@ -388,6 +479,157 @@ export const createFeedback = <R extends Request = Request>(
         "server_error",
         "Something went wrong saving that.",
       );
+    }
+  };
+
+  // --- GET and POST /feedback/api/thread ------------------------------------
+
+  const readThread = async (req: R): Promise<Response> => {
+    const id = readId(new URL(req.url).searchParams.get("id"));
+    if (id === null) {
+      return jsonError(400, "invalid_id", "Pass ?id= with the item id.");
+    }
+    const current = await config.readSession(req);
+    const owner = ownerOf(current);
+    const thread = await threadFor(db, id, owner);
+    if (!thread) {
+      return jsonError(404, "not_found", "That feedback no longer exists.");
+    }
+    const body: ThreadResponse = {
+      thread,
+      canChangeStatus:
+        !!current?.user?.isAdmin ||
+        (!!owner && (await isAuthor(db, id, owner)) === true),
+    };
+    return json(body);
+  };
+
+  /**
+   * A reply, a status change, or both. Anyone with the panel may reply; only
+   * the item's author or a platform admin may mark it done or reopen it.
+   */
+  const postThread = async (req: R): Promise<Response> => {
+    const limited = config.rateLimit?.(req);
+    if (limited) return limited;
+    const csrf = await config.checkCsrf(req, {
+      method: "POST",
+      path: PATHS.thread,
+    });
+    if (!csrf.ok) return csrf.response;
+
+    const body = await readJsonBody(req);
+    if (!body.ok) return body.response;
+    const result = validateThreadPost(body.value);
+    if (!result.ok) {
+      return jsonError(400, "invalid_reply", "Check the highlighted fields.", {
+        fields: result.errors,
+      });
+    }
+    const post = result.value;
+
+    const current = await config.readSession(req);
+    const owner = ownerOf(current);
+    if (!current || !owner) {
+      return jsonError(401, "no_session", "Reload the page and try again.");
+    }
+
+    let writer: EntryWriter;
+    if (current.user) {
+      writer = {
+        userId: current.user.id,
+        userLabel: current.user.label,
+        admin: current.user.isAdmin,
+      };
+    } else {
+      if (!post.guestName) {
+        return jsonError(400, "invalid_reply", "Sign in or give your name.", {
+          fields: { guestName: "Give your name, or sign in." },
+        });
+      }
+      if (captchaOn() && !config.captcha?.verify(post.captcha ?? null)) {
+        return jsonError(
+          400,
+          "captcha_failed",
+          "The spam check didn't pass. Try sending again.",
+          { captcha: config.captcha?.issue() ?? null },
+        );
+      }
+      writer = {
+        guestName: post.guestName,
+        sessionHash: owner.sessionHash as string,
+        admin: false,
+      };
+    }
+
+    const authored = await isAuthor(db, post.itemId, owner);
+    if (authored === null) {
+      return jsonError(404, "not_found", "That feedback no longer exists.");
+    }
+    if (post.status !== null && !authored && !writer.admin) {
+      return jsonError(
+        403,
+        "not_allowed",
+        "Only the person who left this can mark it done or reopen it. You can still reply.",
+      );
+    }
+
+    const added = await addToThread(db, post.itemId, writer, {
+      body: post.body,
+      status: post.status,
+    });
+    const thread = added ? await threadFor(db, post.itemId, owner) : null;
+    if (!thread) {
+      return jsonError(404, "not_found", "That feedback no longer exists.");
+    }
+    const response: ThreadResponse = {
+      thread,
+      canChangeStatus: authored || writer.admin,
+    };
+    return json(response, 201);
+  };
+
+  const thread = async (req: R): Promise<Response> => {
+    if (!isEnabled()) return notFound(req);
+    try {
+      if (req.method === "GET" || req.method === "HEAD") {
+        return await readThread(req);
+      }
+      if (req.method === "POST") return await postThread(req);
+      return methodNotAllowed("GET, HEAD, POST");
+    } catch (err) {
+      reportError("thread request failed", err);
+      return jsonError(
+        500,
+        "server_error",
+        "Something went wrong saving that.",
+      );
+    }
+  };
+
+  // --- POST /feedback/api/seen ---------------------------------------------
+
+  /** The panel has been looked at: what's there now is no longer new. */
+  const seen = async (req: R): Promise<Response> => {
+    if (!isEnabled()) return notFound(req);
+    if (req.method !== "POST") return methodNotAllowed("POST");
+    try {
+      const csrf = await config.checkCsrf(req, {
+        method: "POST",
+        path: PATHS.seen,
+      });
+      if (!csrf.ok) return csrf.response;
+      const viewer = viewerKey(ownerOf(await config.readSession(req)));
+      if (!viewer) {
+        return jsonError(401, "no_session", "Reload the page and try again.");
+      }
+      await markSeen(db, viewer);
+      return new Response(null, {
+        status: 204,
+        headers: { "Cache-Control": "no-store" },
+      });
+    } catch (err) {
+      reportError("seen request failed", err);
+      return jsonError(500, "server_error", "Something went wrong.");
     }
   };
 
@@ -410,19 +652,21 @@ export const createFeedback = <R extends Request = Request>(
     };
   };
 
-  const readFilter = (url: URL) => {
+  /** The inbox's view, search, page and opened item, from its URL. */
+  const readInbox = (url: URL) => {
+    const rawView = url.searchParams.get("view");
     const rawStatus = url.searchParams.get("status");
-    const status: FeedbackStatus | null =
-      rawStatus === null || rawStatus === ""
-        ? "open"
-        : rawStatus === "all"
-          ? null
-          : isStatus(rawStatus)
-            ? rawStatus
-            : "open";
+    // Links from before the inbox said ?status=; closed statuses are Done now.
+    const view: InboxView = isInboxView(rawView)
+      ? rawView
+      : rawStatus === "resolved" || rawStatus === "wont_fix"
+        ? "done"
+        : "open";
+    const q = cleanLine(url.searchParams.get("q") ?? "").slice(0, 200);
     const rawPath = url.searchParams.get("path");
     const path = rawPath ? readPath(rawPath) : null;
-    return { status, path };
+    const id = readId(url.searchParams.get("id"));
+    return { view, q, path, id };
   };
 
   const adminList = async (req: R): Promise<Response> => {
@@ -434,38 +678,56 @@ export const createFeedback = <R extends Request = Request>(
     const gate = await requireAdmin(req, url.pathname + url.search);
     if (!gate.ok) return gate.response;
 
-    const filter = readFilter(url);
-    const [rows, paths] = await Promise.all([
-      listItems(db, filter),
-      pathsWithFeedback(db),
-    ]);
-    const adminItems: AdminItem[] = rows.map((item) => ({
-      item,
-      agent: toAgentInstructions(item),
-      github: toGitHubIssue(item),
-    }));
-    const openOnPage = filter.path
-      ? rows.filter((r) => r.status === "open").reverse()
-      : [];
+    const inbox = readInbox(url);
+    const found = await listInbox(db, inbox);
+    const items = await withSummaries(
+      db,
+      found.map((row) => row.item),
+    );
+    // Open what was asked for, or else the top of the list.
+    const openedId = inbox.id ?? items[0]?.id ?? null;
+    const thread = openedId ? await threadFor(db, openedId) : null;
+    if (thread) await markAdminSeen(db, thread.item.id);
+    // Counted after opening, so the item on screen isn't counted as unread.
+    const counts = await inboxCounts(db);
 
+    // Each row's agent text carries its thread, for copying several at once.
+    const threads = await entriesFor(
+      db,
+      items.map((item) => item.id),
+    );
+    const rows: AdminRow[] = items.map((item, i) => ({
+      item,
+      unread: !!found[i]?.unread && item.id !== thread?.item.id,
+      agent: toAgentInstructions(item, threads.get(item.id) ?? []),
+    }));
     const props: AdminPageProps = {
-      items: adminItems,
-      paths,
-      filter: { path: filter.path, status: filter.status ?? "all" },
-      pageCopy:
-        filter.path && openOnPage.length > 0
-          ? {
-              path: filter.path,
-              count: openOnPage.length,
-              agent: pageToAgentInstructions(filter.path, openOnPage),
-            }
-          : null,
-      statusCsrfToken: await config.csrfToken(
-        gate.session.sessionId,
-        "POST",
-        PATHS.adminStatus,
-      ),
-      returnTo: url.pathname + url.search,
+      rows,
+      view: inbox.view,
+      q: inbox.q,
+      path: inbox.path,
+      counts,
+      opened: thread
+        ? {
+            item: thread.item,
+            entries: thread.entries,
+            agent: toAgentInstructions(thread.item, thread.entries),
+            github: toGitHubIssue(thread.item, thread.entries),
+          }
+        : null,
+      tokens: {
+        status: await config.csrfToken(
+          gate.session.sessionId,
+          "POST",
+          PATHS.adminStatus,
+        ),
+        thread: await config.csrfToken(
+          gate.session.sessionId,
+          "POST",
+          PATHS.adminThread,
+        ),
+      },
+      returnTo: inboxUrl(inbox, thread?.item.id ?? null),
     };
     return config.renderAdmin(req, props);
   };
@@ -492,23 +754,137 @@ export const createFeedback = <R extends Request = Request>(
 
     const form = await req.formData();
     const back = safeReturn(form.get("return_to"));
-    const rawId = form.get("id");
-    const id =
-      typeof rawId === "string" && /^[1-9]\d{0,17}$/.test(rawId)
-        ? Number(rawId)
-        : null;
+    // One id from an item's own buttons; several from the ticked rows.
+    const raw = form.getAll("id");
+    const ids = [...new Set(raw.map(readId))];
     const status = form.get("status");
-    if (id === null || !isStatus(status)) {
+    if (raw.length === 0) {
+      config.flash?.(req, "Tick at least one item first.", "error");
+      return redirect(back);
+    }
+    if (ids.includes(null) || ids.length > 200 || !isStatus(status)) {
       config.flash?.(req, "That change wasn't understood.", "error");
       return redirect(back);
     }
-    const changed = await setStatus(db, id, status);
+    const by = {
+      userId: gate.session.user.id,
+      userLabel: gate.session.user.label,
+      admin: true,
+    };
+    let changed = 0;
+    for (const id of ids as number[]) {
+      if (await setStatus(db, id, status, by)) changed++;
+    }
+    const [only] = ids as number[];
     config.flash?.(
       req,
-      changed
-        ? `Feedback #${id} updated.`
-        : `Feedback #${id} no longer exists.`,
+      ids.length === 1
+        ? changed
+          ? `Feedback #${only} updated.`
+          : `Feedback #${only} no longer exists.`
+        : `${changed} items updated.`,
       changed ? "success" : "error",
+    );
+    return redirect(back);
+  };
+
+  /** What the admin's reply form can do. */
+  const ADMIN_ACTIONS = {
+    reply: { needsText: true, status: null },
+    reply_resolve: { needsText: true, status: "resolved" },
+    resolved: { needsText: false, status: "resolved" },
+    wont_fix: { needsText: false, status: "wont_fix" },
+    open: { needsText: false, status: "open" },
+  } as const;
+
+  /**
+   * A reply from the admin, a status change, or both. A form post that comes
+   * back to the inbox; with Accept: application/json, answers the thread.
+   */
+  const adminThread = async (req: R): Promise<Response> => {
+    if (!isEnabled()) return notFound(req);
+    if (req.method !== "POST") return methodNotAllowed("POST");
+    const gate = await requireAdmin(req, PATHS.admin);
+    if (!gate.ok) return gate.response;
+    const csrf = await config.checkCsrf(req, {
+      method: "POST",
+      path: PATHS.adminThread,
+    });
+    if (!csrf.ok) return csrf.response;
+
+    const wantsJson = (req.headers.get("accept") ?? "").includes(
+      "application/json",
+    );
+    const form = await req.formData();
+    const back = safeReturn(form.get("return_to"));
+    const fail = (status: number, code: string, message: string) => {
+      if (wantsJson) return jsonError(status, code, message);
+      config.flash?.(req, message, "error");
+      return redirect(back);
+    };
+
+    const id = readId(form.get("id"));
+    const rawAction = form.get("action");
+    const action =
+      typeof rawAction === "string" && Object.hasOwn(ADMIN_ACTIONS, rawAction)
+        ? ADMIN_ACTIONS[rawAction as keyof typeof ADMIN_ACTIONS]
+        : null;
+    if (id === null || action === null) {
+      return fail(400, "invalid_reply", "That change wasn't understood.");
+    }
+    const rawBody = form.get("body");
+    const body = typeof rawBody === "string" ? cleanText(rawBody).trim() : "";
+    if (body.length > LIMITS.reply) {
+      return fail(
+        400,
+        "invalid_reply",
+        `Keep the reply under ${LIMITS.reply} characters.`,
+      );
+    }
+    if (action.needsText && !body) {
+      return fail(400, "invalid_reply", "Write a reply first.");
+    }
+
+    const added = await addToThread(
+      db,
+      id,
+      {
+        userId: gate.session.user.id,
+        userLabel: gate.session.user.label,
+        admin: true,
+      },
+      // A status button sends whatever is in the box along with it.
+      { body: body || null, status: action.status },
+    );
+    if (added === null) {
+      return fail(404, "not_found", `Feedback #${id} no longer exists.`);
+    }
+    if (wantsJson) {
+      // The thread, and everything on the inbox page that it changes: the
+      // copy texts and the row's line, so the page needn't reload.
+      const thread = await threadFor(db, id);
+      if (!thread)
+        return jsonError(404, "not_found", `Feedback #${id} no longer exists.`);
+      const [item] = await withSummaries(db, [thread.item]);
+      return json({
+        thread,
+        canChangeStatus: true,
+        agent: toAgentInstructions(thread.item, thread.entries),
+        github: toGitHubIssue(thread.item, thread.entries),
+        waiting: item ? waitingLine(item) : "",
+      });
+    }
+    const label = action.status
+      ? STATUS_LABELS[action.status].toLowerCase()
+      : "";
+    config.flash?.(
+      req,
+      action.status === null
+        ? "Reply sent."
+        : body
+          ? `Replied, and marked #${id} ${label}.`
+          : `Feedback #${id} marked ${label}.`,
+      "success",
     );
     return redirect(back);
   };
@@ -520,13 +896,25 @@ export const createFeedback = <R extends Request = Request>(
       [PATHS.session]: session,
       [PATHS.items]: items,
       [PATHS.itemEdit]: itemEdit,
+      [PATHS.thread]: thread,
+      [PATHS.seen]: seen,
     },
     /** Mount with the fork's admin routes. */
     adminRoutes: {
       [PATHS.admin]: adminList,
       [PATHS.adminStatus]: adminStatus,
+      [PATHS.adminThread]: adminThread,
     },
-    handlers: { session, items, itemEdit, adminList, adminStatus },
+    handlers: {
+      session,
+      items,
+      itemEdit,
+      thread,
+      seen,
+      adminList,
+      adminStatus,
+      adminThread,
+    },
     csrfHeader: CSRF_HEADER,
   };
 };

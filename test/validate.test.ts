@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { LIMITS } from "../src/shared";
-import { readPath, validateNewFeedback } from "../src/validate";
+import {
+  readPath,
+  validateNewFeedback,
+  validateThreadPost,
+} from "../src/validate";
 import { newFeedback, newGeneral } from "./fixtures";
 
 const errorsFor = (body: unknown) => {
@@ -155,5 +159,49 @@ describe("readPath", () => {
     ]) {
       expect(readPath(bad)).toBeNull();
     }
+  });
+});
+
+describe("validateThreadPost", () => {
+  test("a reply, a status, or both; cleaned", () => {
+    expect(validateThreadPost({ itemId: 3, body: " Hi\u0007 " })).toEqual({
+      ok: true,
+      value: {
+        itemId: 3,
+        body: "Hi",
+        status: null,
+        guestName: undefined,
+        captcha: undefined,
+      },
+    });
+    const both = validateThreadPost({
+      itemId: "3",
+      body: "No",
+      status: "open",
+      guestName: " Sam ",
+    });
+    expect(both.ok && both.value).toMatchObject({
+      itemId: 3,
+      status: "open",
+      guestName: "Sam",
+    });
+  });
+
+  test("refuses nothing to say, won't fix, a bad id and a long reply", () => {
+    const errorsOf = (raw: unknown) => {
+      const r = validateThreadPost(raw);
+      return r.ok ? null : r.errors;
+    };
+    expect(errorsOf({ itemId: 1, body: "  " })).toEqual({
+      body: "Write a reply.",
+    });
+    expect(errorsOf({ itemId: 1, status: "wont_fix" })).toHaveProperty(
+      "status",
+    );
+    expect(errorsOf({ itemId: 0, body: "x" })).toHaveProperty("itemId");
+    expect(errorsOf({ itemId: 1, body: "x".repeat(5001) })).toHaveProperty(
+      "body",
+    );
+    expect(errorsOf([])).toEqual({ body: "Expected a JSON object." });
   });
 });

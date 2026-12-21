@@ -1,4 +1,4 @@
-export type { AdminItem, AdminPageProps } from "./admin";
+export type { AdminOpened, AdminPageProps, AdminRow } from "./admin";
 export {
   DIGEST_TO_ENV_VAR,
   FEEDBACK_ENV_VAR,
@@ -40,6 +40,7 @@ export {
 export {
   authorLabel,
   CSRF_HEADER,
+  type EntryAuthor,
   type FeedbackAuthor,
   type FeedbackItem,
   type FeedbackKind,
@@ -53,12 +54,20 @@ export {
   type PinItem,
   type PinTarget,
   type Rect,
+  type ReplyEntry,
   type Shape,
   STATUSES,
+  type StatusEntry,
+  type Thread,
+  type ThreadEntry,
+  type ThreadSummary,
 } from "./shared";
 export {
+  addToThread,
+  closedItems,
   listItems,
   openGeneralNotes,
   openItemsForPath,
   setStatus,
+  threadFor,
 } from "./store";

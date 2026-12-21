@@ -1166,3 +1166,268 @@ describe("the overlay: general notes", () => {
     overlay.destroy();
   });
 });
+
+describe("the overlay: threads, Open and Done", () => {
+  const realFetch = globalThis.fetch;
+  let posted: { url: string; body: Record<string, unknown> | null }[];
+  let threadStatus: "open" | "resolved";
+  let canChange: boolean;
+  // A closed item someone has since replied on, unseen.
+  let replyOnDone: boolean;
+
+  const alexReply = {
+    id: 50,
+    itemId: 1,
+    kind: "reply" as const,
+    body: "Fixed on staging. Can you check?",
+    author: { name: "Alex", verified: true, admin: true },
+    createdAt: new Date().toISOString(),
+    mine: false,
+  };
+
+  beforeEach(() => {
+    posted = [];
+    threadStatus = "open";
+    canChange = true;
+    replyOnDone = false;
+    globalThis.fetch = mock(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url.startsWith(PATHS.session)) {
+          return Response.json({
+            user: { name: "sam@example.test" },
+            csrfToken: "tok",
+            editToken: "edit-tok",
+            threadToken: "thread-tok",
+            seenToken: "seen-tok",
+            captcha: null,
+          });
+        }
+        if (url.startsWith(PATHS.items) && method === "GET") {
+          return Response.json({
+            items: [
+              item({
+                id: 1,
+                selector: "#hero",
+                textSnippet: "Welcome",
+                unseen: true,
+                thread: { replies: 1, last: alexReply },
+              }),
+            ],
+            notes: [generalItem({ id: 2, path: "/about" })],
+            done: [
+              generalItem({
+                id: 3,
+                comment: "Prices should include VAT.",
+                status: "resolved",
+                closedAt: new Date().toISOString(),
+                unseen: true,
+                thread: {
+                  replies: 0,
+                  last: {
+                    id: 60,
+                    itemId: 3,
+                    kind: "status",
+                    status: "resolved",
+                    author: { name: "Alex", verified: true, admin: true },
+                    createdAt: new Date().toISOString(),
+                  },
+                },
+              }),
+              item({
+                id: 4,
+                path: "/contact",
+                comment: "Use a different font.",
+                status: "wont_fix",
+                ...(replyOnDone
+                  ? {
+                      unseen: true,
+                      thread: {
+                        replies: 1,
+                        last: { ...alexReply, id: 70, itemId: 4 },
+                      },
+                    }
+                  : {}),
+              }),
+            ],
+            seenAt: "2026-11-01T00:00:00.000Z",
+          });
+        }
+        const threadOf = () => ({
+          thread: {
+            item: item({
+              id: 1,
+              selector: "#hero",
+              textSnippet: "Welcome",
+              status: threadStatus,
+              mine: false,
+            }),
+            entries: [alexReply],
+          },
+          canChangeStatus: canChange,
+        });
+        if (url.startsWith(PATHS.thread) && method === "GET") {
+          return Response.json(threadOf());
+        }
+        const body = init?.body ? JSON.parse(String(init.body)) : null;
+        posted.push({ url, body });
+        if (url === PATHS.thread) {
+          if (body.status) threadStatus = body.status;
+          return Response.json(threadOf(), { status: 201 });
+        }
+        return new Response(null, { status: 204 });
+      },
+    ) as unknown as typeof fetch;
+  });
+
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+  });
+
+  const settle = () => Bun.sleep(5);
+
+  const opened = async () => {
+    page(`<main><h1 id="hero">Welcome</h1></main>`);
+    const overlay = mountOverlay({ path: "/pricing" });
+    overlay.open();
+    await settle();
+    const buttonNamed = (name: string) =>
+      Array.from(overlay.root.querySelectorAll("button")).find(
+        (b) => b.textContent === name,
+      ) as HTMLButtonElement | undefined;
+    const text = () => overlay.root.textContent ?? "";
+    const writeReply = (value: string) => {
+      const box = overlay.root.querySelector(
+        "#bf-reply",
+      ) as HTMLTextAreaElement;
+      box.value = value;
+      box.dispatchEvent(new Event("input"));
+    };
+    const row = (id: number) =>
+      overlay.root.querySelector(`[data-item="${id}"]`) as HTMLElement;
+    return { overlay, buttonNamed, text, writeReply, row };
+  };
+
+  test("the banner counts each item once, by what last happened to it", async () => {
+    replyOnDone = true;
+    const { text } = await opened();
+    // #3 was closed since; #1 and the already-closed #4 have new replies.
+    expect(text()).toContain("Since your last visit: 1 done, 2 new replies.");
+  });
+
+  test("the banner, the tabs and what each item's line says", async () => {
+    const { overlay, buttonNamed, text, row } = await opened();
+    expect(text()).toContain("Since your last visit: 1 done, 1 new reply.");
+    expect(buttonNamed("Open 2")?.getAttribute("aria-selected")).toBe("true");
+    expect(buttonNamed("Done 2 · 1 new")).toBeDefined();
+    expect(row(1).textContent).toContain("Alex replied");
+    expect(row(1).classList.contains("bf-entry-new")).toBe(true);
+
+    buttonNamed("Show me")?.click();
+    expect(buttonNamed("Done 2 · 1 new")?.getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    expect(text()).toContain("New since your last visit");
+    expect(row(3).textContent).toContain("Resolved by Alex today");
+    expect(row(3).textContent).toContain("general");
+    expect(row(4).textContent).toContain("on /contact");
+    expect(text()).toContain("Earlier");
+    overlay.destroy();
+  });
+
+  test("an item opens into its thread; replying posts and shows it", async () => {
+    const { overlay, buttonNamed, text, writeReply, row } = await opened();
+    row(1).click();
+    expect(overlay.state.mode).toBe("thread");
+    await settle();
+    expect(text()).toContain("#1 on this page");
+    expect(text()).toContain("Fixed on staging. Can you check?");
+
+    buttonNamed("Reply")?.click();
+    expect(text()).toContain("Write a reply first.");
+    expect(posted.filter((p) => p.url === PATHS.thread)).toHaveLength(0);
+
+    writeReply("Better, but not at 768px.");
+    buttonNamed("Reply")?.click();
+    await settle();
+    expect(posted.find((p) => p.url === PATHS.thread)?.body).toEqual({
+      itemId: 1,
+      body: "Better, but not at 768px.",
+    });
+    expect(text()).toContain("Reply sent.");
+
+    buttonNamed("Back")?.click();
+    expect(overlay.state.mode).toBe("browsing");
+    overlay.destroy();
+  });
+
+  test("marking done asks first, then sends the status", async () => {
+    const { overlay, buttonNamed, text, row } = await opened();
+    row(1).click();
+    await settle();
+    buttonNamed("Looks good, it’s done")?.click();
+    expect(text()).toContain("Mark this done? It hasn’t been resolved yet.");
+    buttonNamed("Not yet")?.click();
+    expect(text()).not.toContain("Mark this done?");
+    expect(posted).toHaveLength(0);
+
+    buttonNamed("Looks good, it’s done")?.click();
+    buttonNamed("Mark done")?.click();
+    await settle();
+    expect(posted.find((p) => p.url === PATHS.thread)?.body).toEqual({
+      itemId: 1,
+      status: "resolved",
+    });
+    expect(text()).toContain("Marked done.");
+    // Done now: the way back is to reopen it, with a reply.
+    buttonNamed("Reopen with this reply")?.click();
+    expect(text()).toContain("Say what still needs changing");
+    overlay.destroy();
+  });
+
+  test("someone who didn't write it can reply but not change its status", async () => {
+    canChange = false;
+    const { overlay, buttonNamed, row } = await opened();
+    row(1).click();
+    await settle();
+    expect(buttonNamed("Reply")).toBeDefined();
+    expect(buttonNamed("Looks good, it’s done")).toBeUndefined();
+    overlay.destroy();
+  });
+
+  test("a half-written reply isn't lost on Back, and closing marks it all seen", async () => {
+    const { overlay, buttonNamed, text, writeReply, row } = await opened();
+    row(1).click();
+    await settle();
+    writeReply("Half a thought");
+    buttonNamed("Back")?.click();
+    expect(text()).toContain("Discard your changes?");
+    buttonNamed("Discard")?.click();
+    expect(overlay.state.mode).toBe("browsing");
+
+    (
+      overlay.root.querySelector(
+        'button[aria-label="Close feedback"]',
+      ) as HTMLButtonElement
+    ).click();
+    await settle();
+    expect(overlay.state.mode).toBe("closed");
+    expect(posted.some((p) => p.url === PATHS.seen)).toBe(true);
+    overlay.destroy();
+  });
+
+  test("Enter on a list item opens it, and Escape goes back", async () => {
+    const { overlay, row } = await opened();
+    row(1).dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+    expect(overlay.state.mode).toBe("thread");
+    await settle();
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+    expect(overlay.state.mode).toBe("browsing");
+    overlay.destroy();
+  });
+});
