@@ -11,7 +11,7 @@ Page annotation for Billet apps running in **staging**. Reviewers comment on the
 - **A conversation on every comment.** Reply, mark it done or reopen it, as in a Google Doc. Reviewers see what's changed since their last visit.
 - **An inbox for your team.** Search, filter, reply and resolve at `/admin/feedback`.
 - **Ready for your coding agent.** Copy one comment or a batch as agent instructions, or one as a GitHub issue body.
-- **No accounts needed.** Reviewers can comment as guests with just a name. The emails need a signed-in account.
+- **No accounts needed.** Reviewers can comment as guests with just a name. Only the reviewer emails need them to be signed in.
 - **Your own database.** Feedback lives in your app's Postgres. There's no third-party script, no second service and no token, and the emails go through the email provider your app already uses.
 
 ![Two emails in the same design. Left, to a reviewer: "2 of your comments are done", each with the team's reply and a link to the page. Right, to the team: "3 new comments, 3 updates", grouped by page, with a button to open the inbox](docs/emails.png)
