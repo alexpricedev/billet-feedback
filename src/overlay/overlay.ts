@@ -123,6 +123,8 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
   // Going to another page for one of its items: that isn't having looked at
   // everything, so it mustn't clear what's new.
   let leavingForItem = false;
+  // When the lists on screen were read. Null until they have been.
+  let loadedAt: string | null = null;
   // Each arrival from a link gets a number; an older one gives way.
   let hashRequest = 0;
   // The item whose thread is open, and the thread once it has loaded.
@@ -1711,6 +1713,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
       placed = resolveAll(page.items);
       notes = page.notes;
       done = page.done;
+      loadedAt = page.loadedAt;
       if (status === "Loading…") setStatus("");
     } catch (err) {
       setStatus(
@@ -2320,6 +2323,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
       placed = resolveAll(page.items);
       notes = page.notes;
       done = page.done;
+      loadedAt = page.loadedAt;
       // A status change moves the thread's pin in or out of `placed`.
       closedPin =
         mode === "thread" && threadItem ? closedPinFor(threadItem) : null;
@@ -2513,7 +2517,9 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
     clearItemHash();
     closedPin = null;
     // Whatever was there to see has now been seen.
-    if (session && mode !== "closed") postSeen(session.seenToken);
+    if (session && loadedAt && mode !== "closed") {
+      postSeen(session.seenToken, loadedAt);
+    }
     threadItem = null;
     thread = null;
     reply = "";
@@ -2570,8 +2576,8 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
   window.addEventListener(
     "pagehide",
     () => {
-      if (session && mode !== "closed" && !leavingForItem) {
-        postSeen(session.seenToken);
+      if (session && loadedAt && mode !== "closed" && !leavingForItem) {
+        postSeen(session.seenToken, loadedAt);
       }
     },
     { signal },

@@ -6,13 +6,14 @@ import {
   emailAuthor,
   emailPage,
   escapeHtml,
+  fitEmail,
   type Happened,
   happenedLine,
   heading,
+  latestReplies,
   link,
   oneLine,
   preview,
-  REPLIES_SHOWN,
   said,
   section,
 } from "./email";
@@ -80,7 +81,7 @@ export interface DigestJob {
 export const DEFAULT_DIGEST_SCHEDULE = "0 17 * * *";
 export const DEFAULT_DIGEST_TIME_ZONE = "Europe/London";
 
-/** How many items the email lists. It counts the rest and links to them. */
+/** The most items an email lists. It counts the rest and links to them. */
 export const DIGEST_MAX_LISTED = 20;
 
 // Any key works as long as nothing else in the app takes the same one.
@@ -207,6 +208,16 @@ export const renderDigest = (
   items: FeedbackItem[],
   options: { appName: string; adminUrl: string },
   activity: DigestActivity[] = [],
+): Omit<DigestEmail, "to"> =>
+  fitEmail(DIGEST_MAX_LISTED, (listed) =>
+    renderListed(items, options, activity, listed),
+  );
+
+const renderListed = (
+  items: FeedbackItem[],
+  options: { appName: string; adminUrl: string },
+  activity: DigestActivity[],
+  listed: number,
 ): Omit<DigestEmail, "to"> => {
   const { appName, adminUrl } = options;
   const count = items.length;
@@ -220,10 +231,10 @@ export const renderDigest = (
   const sub = `New on ${appName} since the last email.`;
   // A long backlog lists the oldest and counts the rest, so the email stays
   // well under any provider's size limit.
-  const groups = digestGroups(items.slice(0, DIGEST_MAX_LISTED), adminUrl);
-  const more = count - Math.min(count, DIGEST_MAX_LISTED);
+  const groups = digestGroups(items.slice(0, listed), adminUrl);
+  const more = count - Math.min(count, listed);
   const moreLine = more > 0 ? `…and ${more} more in the inbox.` : "";
-  const shownActivity = activity.slice(0, DIGEST_MAX_LISTED);
+  const shownActivity = activity.slice(0, listed);
   const moreActivity = activity.length - shownActivity.length;
   const moreActivityLine =
     moreActivity > 0
@@ -277,12 +288,13 @@ ${group.items
     );
   const activityHtml = (a: DigestActivity) => {
     const { what, by } = activityHappened(a.entries);
+    const { shown, earlier } = latestReplies(
+      a.entries.filter((e) => e.kind === "reply"),
+    );
     return `<div style="margin-top:20px">${happenedLine(what, `#${a.item.id} on ${a.item.path}${by}`)}
 <p style="margin:6px 0 0">${link(itemUrl(adminUrl, a.item.id), preview(a.item.comment), "ink")}</p>
-${a.entries
-  .flatMap((e) => (e.kind === "reply" ? [said(e.author, e.body)] : []))
-  .slice(-REPLIES_SHOWN)
-  .join("")}</div>`;
+${earlier ? `<p style="margin:12px 0 0">${detail(earlier)}</p>` : ""}
+${shown.map((e) => said(e.author, e.body)).join("")}</div>`;
   };
   const line = (value: string) =>
     value ? `<p style="margin:20px 0 0">${detail(value)}</p>` : "";

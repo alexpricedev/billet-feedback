@@ -11,19 +11,21 @@ import {
   emailAuthor,
   emailPage,
   escapeHtml,
+  fitEmail,
   HAPPENED,
   type Happened,
   happenedLine,
   heading,
+  latestReplies,
   link,
   oneLine,
   preview,
-  REPLIES_SHOWN,
   said,
   section,
 } from "./email";
 import {
   type FeedbackItem,
+  type FeedbackStatus,
   itemLink,
   PATHS,
   type ReplyEntry,
@@ -72,6 +74,11 @@ export interface AuthorDigestConfig {
   timeZone?: string;
   /** Defaults to FEEDBACK_ENABLED === "true", read on every run. */
   enabled?: () => boolean;
+  /**
+   * How long to wait between two people's emails, in milliseconds. Providers
+   * refuse sends that come too fast. Defaults to 600: under two a second.
+   */
+  pauseMs?: number;
 }
 
 /** After the team digest at 17:00. */
@@ -100,12 +107,15 @@ const ORDER: Happened[] = ["done", "reply", "reopened", "wont_fix"];
 
 /**
  * Sum up what's new on one item. Its status as it stands now is what counts,
- * not each change on the way: something closed and reopened between two emails
- * is back where the author last knew it. Null when that leaves nothing to say.
+ * not each change on the way: an open item that was closed and reopened
+ * between two emails is back where the author last knew it. `before` is its
+ * status ahead of these entries, when a status change recorded it. Null when
+ * there's nothing to say.
  */
 export const authorUpdate = (
   item: FeedbackItem,
   entries: ThreadEntry[],
+  before: FeedbackStatus | null = null,
 ): AuthorUpdate | null => {
   const replies = entries.filter((e): e is ReplyEntry => e.kind === "reply");
   const statuses = entries.filter((e) => e.kind === "status");
@@ -113,8 +123,9 @@ export const authorUpdate = (
     const what = item.status === "resolved" ? "done" : "wont_fix";
     return { item, what, replies };
   }
-  const wasClosed = statuses.some((e) => e.status !== "open");
-  if (statuses.length > 0 && !wasClosed) {
+  // With nothing recorded, a first change to open means it was closed.
+  const wasClosed = before ? before !== "open" : statuses[0]?.status === "open";
+  if (statuses.length > 0 && wasClosed) {
     return { item, what: "reopened", replies };
   }
   return replies.length > 0 ? { item, what: "reply", replies } : null;
@@ -133,6 +144,9 @@ const linkLabel = (update: AuthorUpdate): string => {
   const name = last ? firstName(last.author.name) : null;
   return name ? `Reply to ${name}` : "Reply";
 };
+
+const earlierLine = (update: AuthorUpdate): string[] =>
+  [latestReplies(update.replies).earlier].filter(Boolean);
 
 /** The heading, and a line under it for whatever the heading leaves out. */
 const headline = (updates: AuthorUpdate[]): { title: string; sub: string } => {
@@ -181,6 +195,13 @@ const headline = (updates: AuthorUpdate[]): { title: string; sub: string } => {
 export const renderAuthorDigest = (
   found: AuthorUpdate[],
   options: { appName: string; siteUrl: string; stopUrl: string },
+): Omit<DigestEmail, "to"> =>
+  fitEmail(DIGEST_MAX_LISTED, (listed) => renderListed(found, options, listed));
+
+const renderListed = (
+  found: AuthorUpdate[],
+  options: { appName: string; siteUrl: string; stopUrl: string },
+  listed: number,
 ): Omit<DigestEmail, "to"> => {
   const { appName, stopUrl } = options;
   // Only the origin: an item's path is a whole path already.
@@ -193,7 +214,7 @@ export const renderAuthorDigest = (
   );
   const { title, sub } = headline(updates);
   const subject = oneLine(`${title} on ${appName}`);
-  const shown = updates.slice(0, DIGEST_MAX_LISTED);
+  const shown = updates.slice(0, listed);
   const more = updates.length - shown.length;
   const moreLine = more > 0 ? `…and ${more} more in the feedback panel.` : "";
   const why = `You’re getting this because you left feedback on ${appName}. We send one email a day at most, and only when something changes.`;
@@ -205,9 +226,10 @@ export const renderAuthorDigest = (
     ...shown.flatMap((u) => [
       `${HAPPENED[u.what].label}, ${where(u.item)}`,
       `“${preview(u.item.comment)}”`,
-      ...u.replies
-        .slice(-REPLIES_SHOWN)
-        .map((r) => `  ${emailAuthor(r.author)}: ${preview(r.body)}`),
+      ...earlierLine(u).map((line) => `  ${line}`),
+      ...latestReplies(u.replies).shown.map(
+        (r) => `  ${emailAuthor(r.author)}: ${preview(r.body)}`,
+      ),
       `${linkLabel(u)}: ${urlFor(u.item)}`,
       "",
     ]),
@@ -228,9 +250,11 @@ ${shown
   .map((u) =>
     section(`${happenedLine(u.what, where(u.item))}
 <p class="t-ink" style="margin:10px 0 0;font-size:18px;line-height:1.4;font-weight:600">“${escapeHtml(preview(u.item.comment))}”</p>
-${u.replies
-  .slice(-REPLIES_SHOWN)
-  .map((r) => said(r.author, r.body))
+${earlierLine(u)
+  .map((line) => `<p style="margin:12px 0 0">${detail(line)}</p>`)
+  .join("")}
+${latestReplies(u.replies)
+  .shown.map((r) => said(r.author, r.body))
   .join("\n")}
 <p style="margin:14px 0 0">${link(urlFor(u.item), linkLabel(u))}</p>`),
   )
@@ -251,6 +275,13 @@ ${moreLine ? `<p style="margin:20px 0 0">${detail(moreLine)}</p>` : ""}`,
   };
 };
 
+/** An entry its item's author hasn't been told about. */
+type PendingRow = EntryRow & {
+  author_id: string;
+  /** The item's status before this entry, if a status change recorded it. */
+  status_before: FeedbackStatus | null;
+};
+
 export const createAuthorDigest = (config: AuthorDigestConfig) => {
   const { db } = config;
   const enabled = config.enabled ?? (() => feedbackEnabled());
@@ -263,9 +294,14 @@ export const createAuthorDigest = (config: AuthorDigestConfig) => {
   const pending = async (
     sql: SQL,
     userId: string | null = null,
-  ): Promise<(EntryRow & { author_id: string })[]> =>
+  ): Promise<PendingRow[]> =>
     (await sql`
-      SELECT e.*, f.user_id AS author_id
+      SELECT e.*, f.user_id AS author_id,
+        (
+          SELECT p.status FROM feedback_entry p
+          WHERE p.item_id = e.item_id AND p.kind = 'status' AND p.id < e.id
+          ORDER BY p.id DESC LIMIT 1
+        ) AS status_before
       FROM feedback_entry e
       JOIN feedback_item f ON f.id = e.item_id
       LEFT JOIN feedback_seen s ON s.viewer = 'u:' || f.user_id
@@ -283,14 +319,18 @@ export const createAuthorDigest = (config: AuthorDigestConfig) => {
             AND own.id > e.id
         )
       ORDER BY e.id
-    `) as (EntryRow & { author_id: string })[];
+    `) as PendingRow[];
 
   /** Send one person's email. How many items it covered; 0 for none sent. */
   const sendTo = async (userId: string): Promise<number> => {
     const address = await config.emailFor(userId);
     if (!address) return 0;
+    const viewer = viewerKey({ userId, sessionHash: null }) as string;
+    // Kept even if the send fails: a provider can deliver an email and still
+    // report an error, and the stop link in it has to work.
+    const { token, stopped } = await subscriberFor(db, viewer);
+    if (stopped) return 0;
     return db.begin(async (tx): Promise<number> => {
-      const viewer = viewerKey({ userId, sessionHash: null }) as string;
       const [lock] = (await tx`
         SELECT pg_try_advisory_xact_lock(
           hashtext('billet-feedback:updates'), hashtext(${viewer})
@@ -298,8 +338,6 @@ export const createAuthorDigest = (config: AuthorDigestConfig) => {
       `) as { locked: boolean }[];
       if (!lock?.locked) return 0;
 
-      const { token, stopped } = await subscriberFor(tx, viewer);
-      if (stopped) return 0;
       // Read again under the lock: another instance may have just sent these.
       const rows = await pending(tx, userId);
       if (rows.length === 0) return 0;
@@ -316,7 +354,12 @@ export const createAuthorDigest = (config: AuthorDigestConfig) => {
       `) as Row[];
       const updates = itemRows
         .map((row) =>
-          authorUpdate(toItem(row), byItem.get(Number(row.id)) ?? []),
+          authorUpdate(
+            toItem(row),
+            byItem.get(Number(row.id)) ?? [],
+            rows.find((r) => Number(r.item_id) === Number(row.id))
+              ?.status_before,
+          ),
         )
         .filter((update) => update !== null);
 
@@ -333,11 +376,13 @@ export const createAuthorDigest = (config: AuthorDigestConfig) => {
         });
       }
       // Only what was read here: a reply that lands during the send goes
-      // next time.
+      // next time. An item deleted during the send took its entries with it.
       const entryIds = rows.map((row) => String(row.id)).join(",");
       await tx`
         INSERT INTO feedback_told (entry_id)
-        SELECT unnest(string_to_array(${entryIds}, ',')::bigint[])
+        SELECT id FROM feedback_entry
+        WHERE id = ANY(string_to_array(${entryIds}, ',')::bigint[])
+        FOR KEY SHARE
         ON CONFLICT DO NOTHING
       `;
       return updates.length;
@@ -352,7 +397,10 @@ export const createAuthorDigest = (config: AuthorDigestConfig) => {
     const result: AuthorDigestResult = { people: 0, items: 0, failed: [] };
     if (!enabled()) return result;
     const people = new Set((await pending(db)).map((row) => row.author_id));
+    let first = true;
     for (const userId of people) {
+      if (!first) await Bun.sleep(config.pauseMs ?? 600);
+      first = false;
       try {
         const items = await sendTo(userId);
         if (items > 0) {

@@ -1038,6 +1038,40 @@ describe("threads API", () => {
     expect((await list("guest")).done[0]?.unseen).toBe(false);
   });
 
+  test("closing the panel counts what it had loaded as seen, not what came after", async () => {
+    const { feedback } = setup();
+    const id = await samsItem(feedback);
+    const list = async () =>
+      (await (
+        await feedback.handlers.items(get(`${PATHS.items}?path=/`, "guest"))
+      ).json()) as { notes: { unseen: boolean }[]; loadedAt: string };
+    const close = (at: string) =>
+      feedback.handlers.seen(
+        new Request(`${BASE}${PATHS.seen}?at=${encodeURIComponent(at)}`, {
+          method: "POST",
+          headers: {
+            "x-session": "guest",
+            "x-csrf-token": token("guest", "POST", PATHS.seen),
+          },
+        }),
+      );
+
+    const { loadedAt } = await list();
+    await Bun.sleep(5);
+    await feedback.handlers.thread(
+      postTo(PATHS.thread, "alex", { itemId: id, body: "While it was open" }),
+    );
+    expect((await close(loadedAt)).status).toBe(204);
+    const next = await list();
+    expect(next.notes[0]?.unseen).toBe(true);
+
+    await close(next.loadedAt);
+    expect((await list()).notes[0]?.unseen).toBe(false);
+    // An older tab closing later doesn't bring it back.
+    await close(loadedAt);
+    expect((await list()).notes[0]?.unseen).toBe(false);
+  });
+
   test("seen needs a session and its token", async () => {
     const { feedback } = setup();
     expect(

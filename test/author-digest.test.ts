@@ -6,10 +6,11 @@ import {
   renderAuthorDigest,
 } from "../src/author-digest";
 import type { DigestEmail } from "../src/digest";
+import { MAX_EMAIL_BYTES } from "../src/email";
 import { createFeedback } from "../src/feedback";
 import { down as downUpdates, up as upUpdates } from "../src/migration-updates";
 import { PATHS, type ThreadEntry } from "../src/shared";
-import { addToThread, insertItem, markSeen } from "../src/store";
+import { addToThread, databaseTime, insertItem, markSeen } from "../src/store";
 import { generalItem, item, newFeedback, newGeneral } from "./fixtures";
 import { db, guarded, resetSchema, truncate } from "./helpers";
 
@@ -35,6 +36,7 @@ const setup = (overrides: Partial<AuthorDigestConfig> = {}) => {
     siteUrl: `${SITE}/`,
     appName: "Acme",
     enabled: () => true,
+    pauseMs: 0,
     ...overrides,
   });
   return { updates, sent };
@@ -90,6 +92,24 @@ describe("authorUpdate", () => {
   });
 });
 
+describe("authorUpdate, when the author knew it was closed", () => {
+  test("ending open is news, however often it changed", () => {
+    const flips = [
+      entry(4, { status: "open" }),
+      entry(5, { status: "resolved" }),
+      entry(6, { status: "open" }),
+    ];
+    expect(authorUpdate(item(), flips, "resolved")?.what).toBe("reopened");
+    // Closed before threads recorded it: the first change says so.
+    expect(authorUpdate(item(), flips)?.what).toBe("reopened");
+    const viaWontFix = [
+      entry(4, { status: "wont_fix" }),
+      entry(5, { status: "open" }),
+    ];
+    expect(authorUpdate(item(), viaWontFix, "resolved")?.what).toBe("reopened");
+  });
+});
+
 describe("renderAuthorDigest", () => {
   const options = {
     appName: "Acme",
@@ -139,22 +159,43 @@ describe("renderAuthorDigest", () => {
     });
   });
 
-  test("a very long one stays under the size where Gmail cuts emails off", () => {
-    const long = "word ".repeat(80);
-    const replies = Array.from({ length: 9 }, (_, i) => ({
+  test("stays under the size where Gmail cuts emails off, whatever was typed", () => {
+    for (const word of ["word ", 'it\'s "<b>" ', "слово ", "長い "]) {
+      const long = word.repeat(80);
+      const replies = Array.from({ length: 9 }, () => ({
+        ...reply,
+        body: long,
+      })) as never[];
+      const email = renderAuthorDigest(
+        Array.from({ length: 60 }, (_, i) => ({
+          item: item({ id: i + 1, comment: long }),
+          what: "done" as const,
+          replies,
+        })),
+        options,
+      );
+      expect(Buffer.byteLength(email.html)).toBeLessThan(MAX_EMAIL_BYTES);
+      expect(email.html).toContain("Stop these emails");
+      // Every item is listed or counted.
+      const listed = email.text.split("See it on the page").length - 1;
+      expect(listed).toBeGreaterThan(5);
+      expect(email.text).toContain(`…and ${60 - listed} more`);
+    }
+  });
+
+  test("says when earlier replies are left out", () => {
+    const replies = Array.from({ length: 5 }, (_, i) => ({
       ...reply,
-      body: `${i} ${long}`,
+      body: `Reply ${i + 1}`,
     })) as never[];
     const email = renderAuthorDigest(
-      Array.from({ length: 60 }, (_, i) => ({
-        item: item({ id: i + 1, comment: long }),
-        what: "done" as const,
-        replies,
-      })),
+      [{ item: item(), what: "reply", replies }],
       options,
     );
-    expect(Buffer.byteLength(email.html)).toBeLessThan(102_000);
-    expect(email.text).toContain("…and 40 more in the feedback panel.");
+    expect(email.text).toContain("2 earlier replies not shown");
+    expect(email.html).toContain("2 earlier replies not shown");
+    expect(email.html).not.toContain("Reply 2<");
+    expect(email.html).toContain("Reply 3<");
   });
 
   test("escapes what people typed, and keeps the subject on one line", () => {
@@ -296,6 +337,60 @@ describe("author update runs", () => {
     refuse = false;
     expect(await updates.run()).toEqual({ people: 1, items: 1, failed: [] });
     expect(sent).toEqual(["cal@example.test", "bea@example.test"]);
+  });
+
+  test("told it's done, then told it's open again, through any number of changes", async () => {
+    const { updates, sent } = setup();
+    await add(bea, "Hello");
+    await addToThread(guarded, 1, team, { status: "resolved" });
+    await updates.run();
+    for (const status of ["open", "wont_fix", "open"] as const) {
+      await addToThread(guarded, 1, team, { status });
+    }
+    expect(await updates.run()).toMatchObject({ people: 1 });
+    expect(sent[1]?.text).toContain("Reopened, on /about");
+  });
+
+  test("a stop link works even when the send reported an error", async () => {
+    const links: string[] = [];
+    let fail = true;
+    const { updates } = setup({
+      send: async (email) => {
+        links.push(email.headers?.["List-Unsubscribe"] ?? "");
+        if (fail) throw new Error("timed out after delivery");
+      },
+    });
+    await add(bea, "Hello");
+    await addToThread(guarded, 1, team, { body: "Hi" });
+    expect((await updates.run()).failed).toHaveLength(1);
+    fail = false;
+    await updates.run();
+    expect(links).toHaveLength(2);
+    expect(links[1]).toBe(links[0] as string);
+  });
+
+  test("an item deleted during the send doesn't resend the rest", async () => {
+    const { updates } = setup({
+      send: async () => {
+        await db`DELETE FROM feedback_item WHERE id = 1`;
+      },
+    });
+    await add(bea, "Deleted mid-send");
+    await add(bea, "Kept");
+    await addToThread(guarded, 1, team, { status: "resolved" });
+    await addToThread(guarded, 2, team, { status: "resolved" });
+    expect(await updates.run()).toEqual({ people: 1, items: 2, failed: [] });
+    expect(await updates.run()).toEqual(nothing);
+  });
+
+  test("a reply the open panel never showed is still news", async () => {
+    const { updates } = setup();
+    await add(bea, "Hello");
+    const loadedAt = await databaseTime(guarded);
+    await Bun.sleep(5);
+    await addToThread(guarded, 1, team, { body: "While it was open" });
+    await markSeen(guarded, "u:u-bea", loadedAt);
+    expect(await updates.run()).toMatchObject({ people: 1 });
   });
 
   test("news over a week old is dropped", async () => {

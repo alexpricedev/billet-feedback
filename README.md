@@ -506,7 +506,7 @@ How it behaves:
 - **Not at boot.** The entry has no `atBoot`, so a deploy never sends one.
 - **Only open items.** A new item resolved or marked won't fix before the digest goes out is left out, and isn't sent later either. An item edited after its digest isn't sent again. A reply is sent once, like an item, and a reply on an item that's new in the same digest is left out of the second section.
 - **No backlog while nobody is listed.** While `FEEDBACK_DIGEST_TO` is empty, each run counts new items as sent, so setting it later starts from that day rather than mailing everything since the migration.
-- **Long lists are cut short.** The email lists the oldest 20 items, and updates on 20 more, and counts the rest. That keeps it under the size where Gmail cuts an email off.
+- **Long lists are cut short.** The email lists up to 20 items, oldest first, and updates on up to 20 more, and counts the rest. It lists fewer when the comments are long, to stay under the size where Gmail cuts an email off.
 - **One email per address, and one bad address doesn't spam the rest.** If at least one address gets the email, the items count as sent and the job throws afterwards so core logs which addresses were refused. Only a run where every send failed is tried again.
 
 To change the time, pass `schedule` (a cron expression) and `timeZone` (an IANA zone) to `createDigest`. To send one now, for example to check the wiring on staging, call `feedbackDigest.run()`. It resolves to what happened: `{ sent: true, items, updates, recipients }` (`updates` counts the replies and status changes in the second section), or `{ sent: false, reason }` with `disabled`, `no_recipients`, `busy` or `nothing_new`.
@@ -557,8 +557,10 @@ export const feedbackUpdates = createAuthorDigest({
 How it behaves:
 
 - **Only news.** It leaves out what they did themselves, anything from before they last looked at the panel, and anything from before their own latest reply on that item. An item closed and reopened between two emails isn't mentioned.
+- **Behind basic auth?** Let `/feedback/updates/stop` through without it. A mail app's unsubscribe button posts there with no password, so the proxy would refuse it and the emails would keep coming. If you can't, leave `headers` out of `send`: the link in the email still works in a browser.
 - **"Stop these emails"** is in every email, and mail apps can show their own unsubscribe button. The link opens a page that asks first, because mail scanners open links. It works without signing in, and the same page starts them again. The route comes with `feedback.routes`, so there's nothing to mount.
 - **A refused address holds up nobody else.** That person's news is tried again each day until it's 7 days old, then dropped. The job throws afterwards so core logs the failure, by user id and not by address.
+- **Sends are spaced out,** 600 ms apart, so a provider's rate limit doesn't refuse some of them. Pass `pauseMs` to change it.
 - **One email per person, not per instance,** through a Postgres advisory lock. It never runs at boot, and only while `FEEDBACK_ENABLED=true`.
 
 To send now, for example to check the wiring on staging, call `feedbackUpdates.run()`. It resolves to `{ people, items, failed }`.

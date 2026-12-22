@@ -523,11 +523,27 @@ export const seenAt = async (db: SQL, viewer: string): Promise<Date | null> => {
   return row ? new Date(row.seen_at) : null;
 };
 
-/** Note that this person has seen everything up to now. */
-export const markSeen = async (db: SQL, viewer: string): Promise<void> => {
+/** The database's clock, which entries and "last seen" times are written by. */
+export const databaseTime = async (db: SQL): Promise<Date> => {
+  const [row] = (await db`SELECT now() AS now`) as { now: Date }[];
+  return row ? new Date(row.now) : new Date();
+};
+
+/**
+ * Note that this person has seen everything up to `upTo`, or up to now. Never
+ * moves the time back, nor past now.
+ */
+export const markSeen = async (
+  db: SQL,
+  viewer: string,
+  upTo: Date | null = null,
+): Promise<void> => {
+  const at = upTo ? upTo.toISOString() : null;
   await db`
-    INSERT INTO feedback_seen (viewer, seen_at) VALUES (${viewer}, now())
-    ON CONFLICT (viewer) DO UPDATE SET seen_at = now()
+    INSERT INTO feedback_seen (viewer, seen_at)
+    VALUES (${viewer}, LEAST(COALESCE(${at}::text::timestamptz, now()), now()))
+    ON CONFLICT (viewer) DO UPDATE
+      SET seen_at = GREATEST(feedback_seen.seen_at, EXCLUDED.seen_at)
   `;
 };
 

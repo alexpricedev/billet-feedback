@@ -6,6 +6,7 @@ import {
   type DigestEmail,
   renderDigest,
 } from "../src/digest";
+import { MAX_EMAIL_BYTES } from "../src/email";
 import { down, up } from "../src/migration";
 import { up as upDigest } from "../src/migration-digest";
 import { up as upGeneral } from "../src/migration-general";
@@ -87,6 +88,30 @@ describe("renderDigest", () => {
     expect(email.text).not.toContain("#21 ");
     expect(email.text).toContain("…and 40 more in the inbox.");
     expect(email.html).toContain("…and 40 more in the inbox.");
+  });
+
+  test("stays under Gmail's limit, and says when replies are left out", () => {
+    const long = `it's "<b>" `.repeat(40);
+    const many = Array.from({ length: 60 }, (_, i) =>
+      item({ id: i + 1, comment: long }),
+    );
+    const entries = Array.from({ length: 5 }, (_, i) => ({
+      id: i + 1,
+      itemId: 1,
+      kind: "reply" as const,
+      body: long,
+      author: { name: "Sam", verified: false, admin: false },
+      createdAt: "2026-12-01T10:00:00.000Z",
+    }));
+    const email = renderDigest(
+      many,
+      options,
+      many.map((i) => ({ item: i, entries })),
+    );
+    expect(Buffer.byteLength(email.html)).toBeLessThan(MAX_EMAIL_BYTES);
+    expect(email.html).toContain("2 earlier replies not shown");
+    expect(email.html).toMatch(/…and \d+ more in the inbox/);
+    expect(email.html).toMatch(/…and updates on \d+ more in the inbox/);
   });
 
   test("says comment, not comments, for one", () => {

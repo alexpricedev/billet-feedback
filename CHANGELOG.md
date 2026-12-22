@@ -13,7 +13,11 @@ Added
 Changed
 
 - The team digest has a new design, shared with the daily update, with dark mode. General notes are in a group of their own, and the subject says "3 new comments and 2 updates".
-- The team digest lists 20 items and 20 updates, down from 50 (`DIGEST_MAX_LISTED`), and the last 3 replies on each: Gmail cuts off a longer email.
+- The team digest lists up to 20 items and 20 updates, down from 50 (`DIGEST_MAX_LISTED`), and the last 3 replies on each. It lists fewer when they're long: Gmail cuts off a longer email.
+
+Fixed
+
+- A reply that arrived while the panel was open, but wasn't on screen, no longer counts as seen when the panel closes.
 
 ## [0.3.1]
 

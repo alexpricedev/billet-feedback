@@ -23,6 +23,7 @@ import {
 import {
   addToThread,
   closedItems,
+  databaseTime,
   deleteOwnItem,
   type EntryWriter,
   entriesFor,
@@ -275,6 +276,8 @@ export const createFeedback = <R extends Request = Request>(
     }
     const owner = ownerOf(await config.readSession(req));
     const viewer = viewerKey(owner);
+    // Before the lists are read, so nothing can fall between the two.
+    const loadedAt = await databaseTime(db);
     const [pins, openNotes, closed, seen] = await Promise.all([
       openItemsForPath(db, path, owner),
       openGeneralNotes(db, owner),
@@ -302,6 +305,7 @@ export const createFeedback = <R extends Request = Request>(
       notes: notes.map(markUnseen),
       done: done.map(markUnseen),
       seenAt: seen ? seen.toISOString() : null,
+      loadedAt: loadedAt.toISOString(),
     };
     return json(body);
   };
@@ -611,7 +615,11 @@ export const createFeedback = <R extends Request = Request>(
 
   // --- POST /feedback/api/seen ---------------------------------------------
 
-  /** The panel has been looked at: what's there now is no longer new. */
+  /**
+   * The panel has been looked at: what it showed is no longer new. `?at=` is
+   * when its lists were loaded, because a panel left open doesn't show what
+   * arrives later.
+   */
   const seen = async (req: R): Promise<Response> => {
     if (!isEnabled()) return notFound(req);
     if (req.method !== "POST") return methodNotAllowed("POST");
@@ -625,7 +633,8 @@ export const createFeedback = <R extends Request = Request>(
       if (!viewer) {
         return jsonError(401, "no_session", "Reload the page and try again.");
       }
-      await markSeen(db, viewer);
+      const at = new Date(new URL(req.url).searchParams.get("at") ?? "");
+      await markSeen(db, viewer, Number.isNaN(at.getTime()) ? null : at);
       return new Response(null, {
         status: 204,
         headers: { "Cache-Control": "no-store" },

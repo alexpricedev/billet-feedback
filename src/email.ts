@@ -30,12 +30,45 @@ export const preview = (comment: string): string => {
     : flat;
 };
 
-/**
- * How many replies an email shows on one item, latest last. With
- * DIGEST_MAX_LISTED it keeps an email under the 102 KB where Gmail cuts one
- * off, taking the footer and its stop link with it.
- */
+/** How many replies an email shows on one item: the latest, in order. */
 export const REPLIES_SHOWN = 3;
+
+/** The latest replies, and a line for any left out, or "". */
+export const latestReplies = <T>(
+  replies: T[],
+): { shown: T[]; earlier: string } => {
+  const left = Math.max(0, replies.length - REPLIES_SHOWN);
+  return {
+    shown: replies.slice(-REPLIES_SHOWN),
+    earlier: left
+      ? `${left} earlier ${left === 1 ? "reply" : "replies"} not shown`
+      : "",
+  };
+};
+
+/**
+ * Gmail cuts an email off at about 102 KB, taking the footer and its stop link
+ * with it. Under that, with room for what a provider adds.
+ */
+export const MAX_EMAIL_BYTES = 90_000;
+
+/**
+ * Render with as many items listed as fit in MAX_EMAIL_BYTES, up to `most`.
+ * Measured rather than guessed: escaping and non-Latin text can multiply the
+ * size of what people typed.
+ */
+export const fitEmail = <T extends { html: string }>(
+  most: number,
+  render: (listed: number) => T,
+): T => {
+  let listed = most;
+  let email = render(listed);
+  while (listed > 1 && Buffer.byteLength(email.html) > MAX_EMAIL_BYTES) {
+    listed = Math.max(1, Math.floor(listed * 0.8));
+    email = render(listed);
+  }
+  return email;
+};
 
 /** An author as the emails show them: a guest's name was typed, not proven. */
 export const emailAuthor = (author: FeedbackAuthor): string =>

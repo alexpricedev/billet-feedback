@@ -72,6 +72,7 @@ export const fetchItems = async (path: string): Promise<PageItems> => {
     notes: body.notes ?? [],
     done: body.done ?? [],
     seenAt: body.seenAt ?? null,
+    loadedAt: body.loadedAt ?? null,
   };
 };
 
@@ -175,8 +176,8 @@ export const postThread = async (
  * finish as the page goes away; unlike sendBeacon it can carry the CSRF header.
  * Failures don't matter: things just stay marked new a little longer.
  */
-export const postSeen = (seenToken: string): void => {
-  void fetch(PATHS.seen, {
+export const postSeen = (seenToken: string, loadedAt: string): void => {
+  void fetch(`${PATHS.seen}?at=${encodeURIComponent(loadedAt)}`, {
     method: "POST",
     credentials: "same-origin",
     keepalive: true,

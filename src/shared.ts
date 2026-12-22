@@ -174,6 +174,11 @@ export interface PageItems {
   done: FeedbackItem[];
   /** When the person asking last looked at the panel, or null if never. */
   seenAt: string | null;
+  /**
+   * The server's time just before it read these lists. The panel sends it back
+   * on closing: anything later wasn't on screen, so it hasn't been seen.
+   */
+  loadedAt: string | null;
 }
 
 /** Who wrote a reply or changed a status. */
