@@ -7,6 +7,7 @@ import {
   readSetting,
 } from "./digest";
 import {
+  button,
   detail,
   emailAuthor,
   emailPage,
@@ -32,17 +33,19 @@ import {
   type ThreadEntry,
 } from "./shared";
 import {
+  CONFIRM_DAYS,
   type EntryRow,
+  forgetUnconfirmed,
   type Row,
   subscriberFor,
+  subscription,
   toEntry,
   toItem,
-  viewerKey,
 } from "./store";
 
 // The daily update: one email to each person whose feedback got a reply or a
-// new status since their last one. Only signed-in authors, because a guest
-// gives a name and no address.
+// new status since their last one. A signed-in author's address comes from the
+// app. A guest's is one they gave in the panel and confirmed from that inbox.
 //
 // `feedback_told` (migration-updates.ts) has a row for each entry its item's
 // author has been emailed about. Each person is a transaction of their own:
@@ -92,8 +95,11 @@ export interface AuthorDigestResult {
   people: number;
   /** Items those emails covered. */
   items: number;
-  /** People whose email the provider refused, by user id. Tried again next time. */
-  failed: { userId: string; error: string }[];
+  /**
+   * People whose email the provider refused, tried again next time. `person`
+   * is "user <id>" or "guest <hash>": never an address, so it can be logged.
+   */
+  failed: { person: string; error: string }[];
 }
 
 /** What happened to one item, as its author is told it. */
@@ -275,9 +281,41 @@ ${moreLine ? `<p style="margin:20px 0 0">${detail(moreLine)}</p>` : ""}`,
   };
 };
 
+/** The email that checks a guest's address is theirs. Pure. */
+export const renderConfirmation = (options: {
+  address: string;
+  appName: string;
+  confirmUrl: string;
+}): Omit<DigestEmail, "to"> => {
+  const { address, appName, confirmUrl } = options;
+  const subject = oneLine(`Confirm your email for updates on ${appName}`);
+  const title = "Want updates on your feedback?";
+  const sub = `Someone, hopefully you, asked us to email ${address} when their comments on ${appName} get a reply or are done.`;
+  const promise =
+    "We send one email a day at most, and only when something changes. You can stop them at any time.";
+  const ignore = `Wasn’t you? Ignore this email and you won’t get any updates. The link stops working after ${CONFIRM_DAYS} days.`;
+  return {
+    subject,
+    text: [title, sub, "", `Confirm: ${confirmUrl}`, "", promise, ignore].join(
+      "\n",
+    ),
+    html: emailPage({
+      appName,
+      subject,
+      preheader: "Confirm, and we’ll tell you when your comments are done.",
+      html: `${heading(title, sub)}
+${button(confirmUrl, "Yes, email me updates")}
+<p style="margin:24px 0 0">${detail(promise)}</p>
+<p style="margin:12px 0 0">${detail("Button not working? Paste this into your browser:")}<br>${link(confirmUrl, confirmUrl, "blue", "font-size:13px;word-break:break-all;")}</p>`,
+      footerHtml: escapeHtml(ignore),
+    }),
+  };
+};
+
 /** An entry its item's author hasn't been told about. */
 type PendingRow = EntryRow & {
-  author_id: string;
+  /** Whose item it is: "u:<user id>" or "s:<session hash>". */
+  viewer: string;
   /** The item's status before this entry, if a status change recorded it. */
   status_before: FeedbackStatus | null;
 };
@@ -289,25 +327,36 @@ export const createAuthorDigest = (config: AuthorDigestConfig) => {
   /**
    * The entries to tell people about: recent, not told yet, by someone else,
    * and since they last looked at the panel or wrote on that item themselves.
-   * All of them, or one person's.
+   * All of them, or one person's. Guests only once they've confirmed an
+   * address.
    */
   const pending = async (
     sql: SQL,
-    userId: string | null = null,
+    viewer: string | null = null,
   ): Promise<PendingRow[]> =>
     (await sql`
-      SELECT e.*, f.user_id AS author_id,
+      SELECT e.*, f.viewer,
         (
           SELECT p.status FROM feedback_entry p
           WHERE p.item_id = e.item_id AND p.kind = 'status' AND p.id < e.id
           ORDER BY p.id DESC LIMIT 1
         ) AS status_before
       FROM feedback_entry e
-      JOIN feedback_item f ON f.id = e.item_id
-      LEFT JOIN feedback_seen s ON s.viewer = 'u:' || f.user_id
-      WHERE f.user_id IS NOT NULL
-        AND (${userId}::text IS NULL OR f.user_id = ${userId}::text)
-        AND e.user_id IS DISTINCT FROM f.user_id
+      JOIN (
+        SELECT id, user_id, session_hash,
+          COALESCE('u:' || user_id, 's:' || session_hash) AS viewer
+        FROM feedback_item
+      ) f ON f.id = e.item_id
+      LEFT JOIN feedback_seen s ON s.viewer = f.viewer
+      WHERE f.viewer IS NOT NULL
+        AND (${viewer}::text IS NULL OR f.viewer = ${viewer}::text)
+        AND (f.user_id IS NOT NULL OR EXISTS (
+          SELECT 1 FROM feedback_subscriber g
+          WHERE g.viewer = f.viewer AND g.email IS NOT NULL
+            AND g.stopped_at IS NULL
+        ))
+        AND (e.user_id = f.user_id) IS NOT TRUE
+        AND (e.session_hash = f.session_hash) IS NOT TRUE
         AND e.created_at > now() - make_interval(days => ${UPDATE_MAX_AGE_DAYS}::int)
         AND (s.seen_at IS NULL OR e.created_at > s.seen_at)
         AND NOT EXISTS (
@@ -315,17 +364,21 @@ export const createAuthorDigest = (config: AuthorDigestConfig) => {
         )
         AND NOT EXISTS (
           SELECT 1 FROM feedback_entry own
-          WHERE own.item_id = e.item_id AND own.user_id = f.user_id
-            AND own.id > e.id
+          WHERE own.item_id = e.item_id AND own.id > e.id
+            AND (own.user_id = f.user_id OR own.session_hash = f.session_hash)
         )
       ORDER BY e.id
     `) as PendingRow[];
 
+  const urlWithToken = (path: string, token: string): string =>
+    `${new URL(readSetting(config.siteUrl)).origin}${path}?t=${token}`;
+
   /** Send one person's email. How many items it covered; 0 for none sent. */
-  const sendTo = async (userId: string): Promise<number> => {
-    const address = await config.emailFor(userId);
+  const sendTo = async (viewer: string): Promise<number> => {
+    const address = viewer.startsWith("u:")
+      ? await config.emailFor(viewer.slice(2))
+      : ((await subscription(db, viewer))?.email ?? null);
     if (!address) return 0;
-    const viewer = viewerKey({ userId, sessionHash: null }) as string;
     // Kept even if the send fails: a provider can deliver an email and still
     // report an error, and the stop link in it has to work.
     const { token, stopped } = await subscriberFor(db, viewer);
@@ -339,7 +392,7 @@ export const createAuthorDigest = (config: AuthorDigestConfig) => {
       if (!lock?.locked) return 0;
 
       // Read again under the lock: another instance may have just sent these.
-      const rows = await pending(tx, userId);
+      const rows = await pending(tx, viewer);
       if (rows.length === 0) return 0;
 
       const byItem = new Map<number, ThreadEntry[]>();
@@ -364,14 +417,12 @@ export const createAuthorDigest = (config: AuthorDigestConfig) => {
         .filter((update) => update !== null);
 
       if (updates.length > 0) {
-        const siteUrl = readSetting(config.siteUrl);
-        const stopUrl = `${new URL(siteUrl).origin}${PATHS.updatesStop}?t=${token}`;
         await config.send({
           to: address,
           ...renderAuthorDigest(updates, {
             appName: readSetting(config.appName),
-            siteUrl,
-            stopUrl,
+            siteUrl: readSetting(config.siteUrl),
+            stopUrl: urlWithToken(PATHS.updatesStop, token),
           }),
         });
       }
@@ -396,20 +447,23 @@ export const createAuthorDigest = (config: AuthorDigestConfig) => {
   const run = async (): Promise<AuthorDigestResult> => {
     const result: AuthorDigestResult = { people: 0, items: 0, failed: [] };
     if (!enabled()) return result;
-    const people = new Set((await pending(db)).map((row) => row.author_id));
+    await forgetUnconfirmed(db);
+    const people = new Set((await pending(db)).map((row) => row.viewer));
     let first = true;
-    for (const userId of people) {
+    for (const viewer of people) {
       if (!first) await Bun.sleep(config.pauseMs ?? 600);
       first = false;
       try {
-        const items = await sendTo(userId);
+        const items = await sendTo(viewer);
         if (items > 0) {
           result.people++;
           result.items += items;
         }
       } catch (err) {
         result.failed.push({
-          userId,
+          person: viewer.startsWith("u:")
+            ? `user ${viewer.slice(2)}`
+            : `guest ${viewer.slice(2, 10)}`,
           error: err instanceof Error ? err.message : String(err),
         });
       }
@@ -429,7 +483,7 @@ export const createAuthorDigest = (config: AuthorDigestConfig) => {
       if (result.failed.length > 0) {
         throw new Error(
           `updates sent to ${result.people}, failed for ${result.failed
-            .map((f) => `user ${f.userId} (${f.error})`)
+            .map((f) => `${f.person} (${f.error})`)
             .join(", ")}`,
         );
       }
@@ -437,7 +491,21 @@ export const createAuthorDigest = (config: AuthorDigestConfig) => {
     },
   };
 
-  return { run, job };
+  /** Ask a guest's address whether it wants the updates. */
+  const sendConfirmation = async (
+    address: string,
+    token: string,
+  ): Promise<void> =>
+    config.send({
+      to: address,
+      ...renderConfirmation({
+        address,
+        appName: readSetting(config.appName),
+        confirmUrl: urlWithToken(PATHS.updatesConfirm, token),
+      }),
+    });
+
+  return { run, job, sendConfirmation, emailFor: config.emailFor };
 };
 
 export type AuthorDigest = ReturnType<typeof createAuthorDigest>;

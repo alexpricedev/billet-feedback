@@ -34,6 +34,7 @@ import {
   postItem,
   postSeen,
   postThread,
+  postUpdates,
 } from "./api";
 import { solveChallenge } from "./captcha";
 import { clear, documentRect, h, own, s } from "./dom";
@@ -98,6 +99,17 @@ const positionFromPage = (): FeedbackPosition => {
     .querySelector(`meta[name="${POSITION_META}"]`)
     ?.getAttribute("content");
   return isPosition(value) ? value : DEFAULT_POSITION;
+};
+
+// "No thanks" to emails is remembered in this browser only.
+const DECLINED_KEY = "billet-feedback:no-updates";
+
+const updatesDeclined = (): boolean => {
+  try {
+    return window.localStorage.getItem(DECLINED_KEY) === "1";
+  } catch {
+    return false;
+  }
 };
 
 export const mountOverlay = (options: OverlayOptions = {}) => {
@@ -171,6 +183,13 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
   // A note being written when an edit of an older item started: put back
   // in the box when that edit ends, so starting an edit never loses it.
   let heldComment: string | null = null;
+  // The line about emails, shown once something has been sent.
+  let showUpdates = false;
+  // The address box, opened from "Change" or "use another address".
+  let changingUpdates = false;
+  let updatesEmail = "";
+  let updatesError = "";
+  let updatesBusy = false;
   let guestName = "";
   // Focus the comment box once, when composing starts, not on every render.
   let focusComment = false;
@@ -1176,6 +1195,167 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
     ];
   };
 
+  /** Take the address typed, and have a confirmation sent to it. */
+  async function sendUpdatesEmail(address: string) {
+    if (!session || updatesBusy) return;
+    updatesBusy = true;
+    updatesError = "";
+    render();
+    try {
+      session.updates = await postUpdates(
+        session.updatesToken,
+        address.trim(),
+        path(),
+      );
+      changingUpdates = false;
+      updatesEmail = "";
+    } catch (err) {
+      updatesError =
+        err instanceof Error ? err.message : "Couldn't send that email.";
+    } finally {
+      updatesBusy = false;
+      render();
+    }
+  }
+
+  const declineUpdates = () => {
+    showUpdates = false;
+    updatesError = "";
+    try {
+      window.localStorage.setItem(DECLINED_KEY, "1");
+    } catch {
+      // Storage is off: it's asked again next time, and that's all.
+    }
+    render();
+  };
+
+  /** The address box, for a guest who hasn't given one or is changing it. */
+  const updatesForm = (signInUrl: string | null) => {
+    const input = h("input", {
+      id: "bf-updates-email",
+      class: "bf-input",
+      type: "email",
+      maxlength: LIMITS.email,
+      placeholder: "you@example.com",
+      autocomplete: "email",
+      required: true,
+      "aria-describedby": "bf-updates-hint",
+    });
+    input.value = updatesEmail;
+    input.addEventListener("input", () => {
+      updatesEmail = input.value;
+    });
+    const form = h(
+      "form",
+      { class: "bf-updates" },
+      h(
+        "label",
+        { class: "bf-section-title", for: "bf-updates-email" },
+        changingUpdates ? "Send updates to" : "Want to know when it’s done?",
+      ),
+      h(
+        "div",
+        { class: "bf-updates-row" },
+        input,
+        h(
+          "button",
+          {
+            type: "submit",
+            class: "bf-btn bf-primary",
+            disabled: updatesBusy,
+          },
+          updatesBusy ? "Sending…" : "Email me",
+        ),
+      ),
+      updatesError
+        ? h("p", { class: "bf-status bf-error", role: "alert" }, updatesError)
+        : null,
+      h(
+        "p",
+        { class: "bf-hint", id: "bf-updates-hint" },
+        "One email a day at most.",
+        ...(signInUrl && !changingUpdates
+          ? [
+              " Or ",
+              h("a", { href: signInUrl }, "sign in"),
+              " to get them automatically from now on.",
+            ]
+          : []),
+      ),
+      button(
+        changingUpdates ? "Cancel" : "No thanks",
+        changingUpdates
+          ? () => {
+              changingUpdates = false;
+              updatesError = "";
+              render();
+            }
+          : declineUpdates,
+        "bf-quiet-link",
+      ),
+    );
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      void sendUpdatesEmail(updatesEmail);
+    });
+    return form;
+  };
+
+  const changeUpdates = () => {
+    changingUpdates = true;
+    updatesError = "";
+    render();
+    const box = panel.querySelector("#bf-updates-email");
+    if (box instanceof HTMLElement) box.focus();
+  };
+
+  /** Where news of what was just sent will go, or an offer to email it. */
+  const updatesView = () => {
+    const updates = session?.updates;
+    if (!showUpdates || !updates) return null;
+    if (changingUpdates) return updatesForm(null);
+    const { pending } = updates;
+    if (pending) {
+      return h(
+        "div",
+        { class: "bf-updates", role: "status" },
+        h("p", { class: "bf-section-title" }, "Check your email"),
+        h(
+          "p",
+          {},
+          "We’ve sent a link to ",
+          h("strong", {}, pending),
+          ". Updates start once you’ve confirmed.",
+        ),
+        updatesError
+          ? h("p", { class: "bf-status bf-error", role: "alert" }, updatesError)
+          : null,
+        h(
+          "div",
+          { class: "bf-updates-links" },
+          button(
+            updatesBusy ? "Sending…" : "Send it again",
+            () => void sendUpdatesEmail(pending),
+            "bf-quiet-link",
+            { disabled: updatesBusy },
+          ),
+          button("Use another address", changeUpdates, "bf-quiet-link"),
+        ),
+      );
+    }
+    if (updates.address) {
+      return h(
+        "p",
+        { class: "bf-hint bf-updates-to" },
+        `Updates go to ${updates.address}. `,
+        updates.canChange
+          ? button("Change", changeUpdates, "bf-quiet-link")
+          : null,
+      );
+    }
+    return updatesDeclined() ? null : updatesForm(updates.signInUrl);
+  };
+
   const browsingView = () => {
     const who = session
       ? session.user
@@ -1208,6 +1388,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
         "Send it as it is for a general note, or point at the part of the page it’s about.",
       ),
       statusLine(),
+      updatesView(),
       banner(),
       tabs(),
       h(
@@ -1706,7 +1887,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
   const load = async () => {
     try {
       const [info, page] = await Promise.all([
-        session ? Promise.resolve(session) : fetchSession(),
+        session ? Promise.resolve(session) : fetchSession(path()),
         fetchItems(path()),
       ]);
       session = info;
@@ -2095,9 +2276,10 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
           throw err;
         }
       }
-      if (!session.user && session.captcha) {
+      if (!session.user && (session.captcha || session.updates?.pending)) {
         // Each challenge is single-use; fetch a fresh one for the next post.
-        session = await fetchSession().catch(() => session);
+        // And they may have confirmed their address since.
+        session = await fetchSession(path()).catch(() => session);
       }
       if (saved.kind === "pin" && pinned) {
         placed = [
@@ -2112,6 +2294,9 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
       comment = "";
       focusedId = saved.id;
       mode = "browsing";
+      showUpdates = true;
+      changingUpdates = false;
+      updatesError = "";
       setStatus(
         saved.kind === "general"
           ? "Thanks, your note was saved."
@@ -2125,6 +2310,10 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
     } finally {
       busy = false;
       render();
+      // On a short screen the offer of emails is below the fold.
+      panel
+        .querySelector(".bf-updates")
+        ?.scrollIntoView?.({ block: "nearest" });
     }
   }
 
@@ -2291,7 +2480,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
         }
       }
       if (!session.user && session.captcha) {
-        session = await fetchSession().catch(() => session);
+        session = await fetchSession(path()).catch(() => session);
       }
       thread = res.thread;
       threadItem = res.thread.item;
@@ -2530,6 +2719,9 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
     comment = "";
     heldComment = null;
     minimised = false;
+    showUpdates = false;
+    changingUpdates = false;
+    updatesError = "";
     editingId = null;
     confirmDeleteId = null;
     hideTextEditor();

@@ -163,6 +163,8 @@ describe("handlers", () => {
         editToken: token("alex", "POST", PATHS.itemEdit),
         threadToken: token("alex", "POST", PATHS.thread),
         seenToken: token("alex", "POST", PATHS.seen),
+        updatesToken: token("alex", "POST", PATHS.updates),
+        updates: null,
         captcha: null,
       });
     });

@@ -681,6 +681,147 @@ export const subscriberFor = async (
   return { token: row?.token ?? token, stopped: !!row?.stopped_at };
 };
 
+/** What's stored about someone's emails. Null when nothing is. */
+export const subscription = async (
+  db: SQL,
+  viewer: string,
+): Promise<{
+  email: string | null;
+  pending: string | null;
+  stopped: boolean;
+} | null> => {
+  const [row] = (await db`
+    SELECT email, stopped_at,
+      CASE WHEN confirm_sent_at > now() - make_interval(days => ${CONFIRM_DAYS}::int)
+        THEN pending_email END AS pending
+    FROM feedback_subscriber WHERE viewer = ${viewer}
+  `) as {
+    email: string | null;
+    pending: string | null;
+    stopped_at: Date | null;
+  }[];
+  return row
+    ? { email: row.email, pending: row.pending, stopped: !!row.stopped_at }
+    : null;
+};
+
+/** How long a confirmation link works, and an unconfirmed address is kept. */
+export const CONFIRM_DAYS = 7;
+/** Confirmation emails one address can be sent in a day, whoever asks. */
+export const CONFIRMS_PER_ADDRESS = 3;
+/** Confirmation emails one guest can ask for in a day. */
+export const CONFIRMS_PER_GUEST = 5;
+
+/**
+ * Take down a guest's address, to be confirmed. Answers the token for the
+ * confirmation link, or why there isn't one: they've left no feedback, or too
+ * many confirmations have gone out today. An address already confirmed stays
+ * in use until the new one is.
+ */
+export const requestUpdates = async (
+  db: SQL,
+  sessionHash: string,
+  email: string,
+): Promise<{ token: string } | { refused: "no_feedback" | "too_many" }> => {
+  const viewer = `s:${sessionHash}`;
+  const addressHash = new CryptoHasher("sha256")
+    .update(email.toLowerCase())
+    .digest("hex");
+  return db.begin(async (tx) => {
+    // One at a time, so requests sent together can't pass the limits.
+    await tx`SELECT pg_advisory_xact_lock(hashtext('billet-feedback:confirm'))`;
+    const [item] = (await tx`
+      SELECT 1 AS found FROM feedback_item
+      WHERE session_hash = ${sessionHash} LIMIT 1
+    `) as { found: number }[];
+    if (!item) return { refused: "no_feedback" as const };
+
+    await tx`
+      DELETE FROM feedback_confirmation WHERE sent_at < now() - interval '1 day'
+    `;
+    const [sent] = (await tx`
+      SELECT
+        count(*) FILTER (WHERE address_hash = ${addressHash})::int AS address,
+        count(*) FILTER (WHERE viewer = ${viewer})::int AS guest
+      FROM feedback_confirmation
+    `) as { address: number; guest: number }[];
+    if (
+      Number(sent?.address ?? 0) >= CONFIRMS_PER_ADDRESS ||
+      Number(sent?.guest ?? 0) >= CONFIRMS_PER_GUEST
+    ) {
+      return { refused: "too_many" as const };
+    }
+    await tx`
+      INSERT INTO feedback_confirmation (address_hash, viewer)
+      VALUES (${addressHash}, ${viewer})
+    `;
+
+    const stop = randomBytes(32).toString("hex");
+    const confirm = randomBytes(32).toString("hex");
+    // Asking again for the same address keeps its link, so whichever of the
+    // two emails they open works.
+    const [row] = (await tx`
+      INSERT INTO feedback_subscriber AS s
+        (viewer, token, pending_email, confirm_token, confirm_sent_at)
+      VALUES (${viewer}, ${stop}, ${email}, ${confirm}, now())
+      ON CONFLICT (viewer) DO UPDATE SET
+        confirm_token = CASE WHEN s.pending_email = EXCLUDED.pending_email
+          THEN s.confirm_token ELSE EXCLUDED.confirm_token END,
+        pending_email = EXCLUDED.pending_email,
+        confirm_sent_at = now()
+      RETURNING confirm_token
+    `) as { confirm_token: string }[];
+    return { token: row?.confirm_token ?? confirm };
+  });
+};
+
+/** What a confirmation link is for. Null for a bad or expired one. */
+export const confirmation = async (
+  db: SQL,
+  token: string,
+): Promise<{ address: string; confirmed: boolean } | null> => {
+  const [row] = (await db`
+    SELECT email, pending_email, stopped_at FROM feedback_subscriber
+    WHERE confirm_token = ${token}
+      AND confirm_sent_at > now() - make_interval(days => ${CONFIRM_DAYS}::int)
+  `) as {
+    email: string | null;
+    pending_email: string | null;
+    stopped_at: Date | null;
+  }[];
+  const address = row?.pending_email ?? row?.email;
+  if (!row || !address) return null;
+  return { address, confirmed: !row.pending_email && !row.stopped_at };
+};
+
+/** Start sending to the address a confirmation link was sent to. */
+export const confirmUpdates = async (db: SQL, token: string): Promise<void> => {
+  await db`
+    UPDATE feedback_subscriber
+    SET email = COALESCE(pending_email, email), pending_email = NULL,
+      stopped_at = NULL
+    WHERE confirm_token = ${token}
+      AND confirm_sent_at > now() - make_interval(days => ${CONFIRM_DAYS}::int)
+  `;
+};
+
+/** Forget addresses nobody confirmed in time. */
+export const forgetUnconfirmed = async (db: SQL): Promise<void> => {
+  await db`
+    DELETE FROM feedback_subscriber
+    WHERE viewer LIKE 's:%' AND email IS NULL
+      AND confirm_sent_at < now() - make_interval(days => ${CONFIRM_DAYS}::int)
+  `;
+  await db`
+    UPDATE feedback_subscriber SET pending_email = NULL
+    WHERE pending_email IS NOT NULL
+      AND confirm_sent_at < now() - make_interval(days => ${CONFIRM_DAYS}::int)
+  `;
+  await db`
+    DELETE FROM feedback_confirmation WHERE sent_at < now() - interval '1 day'
+  `;
+};
+
 /** Whether the person with this stop link has stopped. Null for a bad token. */
 export const updatesStopped = async (
   db: SQL,

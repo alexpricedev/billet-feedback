@@ -12,6 +12,10 @@ export const PATHS = {
   thread: "/feedback/api/thread",
   /** POST when the panel closes: everything up to now has been seen. */
   seen: "/feedback/api/seen",
+  /** POST a guest's address, to be sent the daily update. */
+  updates: "/feedback/api/updates",
+  /** The link in the email that checks a guest's address. */
+  updatesConfirm: "/feedback/updates/confirm",
   /** The "Stop these emails" link in the daily update. */
   updatesStop: "/feedback/updates/stop",
   admin: "/admin/feedback",
@@ -62,6 +66,7 @@ export const LIMITS = {
   comment: 5000,
   reply: 5000,
   guestName: 80,
+  email: 254,
   shapes: 30,
   shapeText: 300,
   /** Shape coordinates are CSS pixels from the element's top-left corner. */
@@ -252,6 +257,18 @@ export const initialsOf = (name: string): string =>
 export const authorLabel = (author: FeedbackAuthor): string =>
   author.verified ? author.name : `${author.name} (not signed in)`;
 
+/** Where the daily update about someone's own feedback goes. */
+export interface UpdatesState {
+  /** Their address, or null when they haven't confirmed one. */
+  address: string | null;
+  /** An address a guest has given and not confirmed yet. */
+  pending: string | null;
+  /** A guest can give or change an address; an account's is the app's. */
+  canChange: boolean;
+  /** For a guest: signing in gets the updates without giving an address. */
+  signInUrl: string | null;
+}
+
 /** What `GET /feedback/api/session` answers. */
 export interface SessionInfo {
   /** Null for someone not signed in, who must give a name. */
@@ -263,6 +280,13 @@ export interface SessionInfo {
   threadToken: string;
   /** For noting that the panel has been looked at. */
   seenToken: string;
+  /** For giving an address for updates. */
+  updatesToken: string;
+  /**
+   * Null when there's nothing to say about emails: the app doesn't send
+   * them, or this person has stopped theirs.
+   */
+  updates: UpdatesState | null;
   /** A proof-of-work challenge to solve before posting, or null. */
   captcha: CaptchaChallenge | null;
 }
