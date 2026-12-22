@@ -251,13 +251,99 @@ describe("guest updates", () => {
     expect(t.sent).toEqual([]);
   });
 
-  test("a failed send says so and can be tried again", async () => {
+  test("a failed send says so, changes nothing and uses up no tries", async () => {
     const t = setup();
     await guestItem("sam");
     t.failSends(true);
-    expect((await t.ask("sam", "sam@example.test")).status).toBe(502);
+    for (let i = 0; i < 6; i++) {
+      expect((await t.ask("sam", "sam@example.test")).status).toBe(502);
+    }
+    expect((await t.state("sam"))?.pending).toBeNull();
     t.failSends(false);
     expect((await t.ask("sam", "sam@example.test")).status).toBe(201);
+
+    // Changing it fails: the first address's link still works.
+    t.failSends(true);
+    expect((await t.ask("sam", "other@example.test")).status).toBe(502);
+    expect((await t.state("sam"))?.pending).toBe("sam@example.test");
+    expect((await t.visit(t.linkIn(t.sent[0]), "POST")).status).toBe(200);
+  });
+
+  test("one inbox gets one email, and one stop, for all its sessions", async () => {
+    const t = setup();
+    const items: { id: number }[] = [];
+    for (const [who, address] of [
+      ["laptop", "Bea@example.test"],
+      ["phone", "bea@example.test"],
+    ] as const) {
+      items.push(await guestItem(who));
+      await t.ask(who, address);
+      await t.visit(t.linkIn(t.sent.at(-1)), "POST");
+    }
+    // The same person's account, at the same address.
+    items.push(
+      await insertItem(guarded, newGeneral({ comment: "From bea" }), {
+        userId: "bea",
+        userLabel: "Bea",
+      }),
+    );
+    const replyAll = async () => {
+      for (const { id } of items) {
+        await addToThread(guarded, id, team, { body: "Hi" });
+      }
+    };
+    await replyAll();
+    t.sent.length = 0;
+    expect(await t.updates.run()).toEqual({ people: 1, items: 3, failed: [] });
+    expect(t.sent).toHaveLength(1);
+
+    const stop = /\?t=(\w+)/.exec(
+      t.sent[0]?.headers?.["List-Unsubscribe"] ?? "",
+    )?.[1] as string;
+    await setUpdatesStopped(guarded, stop, true);
+    await replyAll();
+    expect((await t.updates.run()).people).toBe(0);
+    for (const who of ["laptop", "phone", "bea"]) {
+      expect(await t.state(who)).toBeNull();
+    }
+  });
+
+  test("a guest who has since signed in isn't told what they did themselves", async () => {
+    const t = setup();
+    const item = await guestItem("sam");
+    await t.ask("sam", "bea@example.test");
+    await t.visit(t.linkIn(t.sent[0]), "POST");
+    await addToThread(guarded, item.id, team, { body: "Which one?" });
+    // Same address, new session: how Billet signs people in.
+    await addToThread(
+      guarded,
+      item.id,
+      { userId: "bea", userLabel: "Bea", admin: false },
+      { body: "The blue one" },
+    );
+    expect((await t.updates.run()).people).toBe(0);
+    await addToThread(guarded, item.id, team, { body: "Thanks" });
+    expect((await t.updates.run()).people).toBe(1);
+    expect(t.sent.at(-1)?.text).toContain("Thanks");
+    expect(t.sent.at(-1)?.text).not.toContain("The blue one");
+  });
+
+  test("closing the panel signed in counts for what the same session left as a guest", async () => {
+    const t = setup();
+    // An app that keeps the session id when someone signs in.
+    const item = await guestItem("bea");
+    await db`
+      INSERT INTO feedback_subscriber (viewer, email)
+      VALUES (${`s:${hashSession("bea")}`}, 'other@example.test')
+    `;
+    await addToThread(guarded, item.id, team, { body: "Read in the panel" });
+    await t.feedback.handlers.seen(
+      new Request(`${SITE}${PATHS.seen}`, {
+        method: "POST",
+        headers: { "x-session": "bea", "x-csrf-token": `tok:${PATHS.seen}` },
+      }),
+    );
+    expect((await t.updates.run()).people).toBe(0);
   });
 
   test("an address nobody confirms in a week is forgotten", async () => {

@@ -23,6 +23,7 @@ import {
   type UpdatesState,
 } from "./shared";
 import {
+  addressStopped,
   addToThread,
   closedItems,
   confirmation,
@@ -244,16 +245,19 @@ export const createFeedback = <R extends Request = Request>(
         userId: current.user?.id ?? null,
         sessionHash: hashSession(current.sessionId),
       };
-      const stored = await subscription(db, viewerKey(owner) as string);
-      if (stored?.stopped && !stored.pending) return null;
       if (current.user) {
         const address = await config.updates.emailFor(current.user.id);
+        if (address && (await addressStopped(db, address))) return null;
         return address
           ? { address, pending: null, canChange: false, signInUrl: null }
           : null;
       }
+      const stored = await subscription(db, viewerKey(owner) as string);
+      const stopped =
+        !!stored?.email && (await addressStopped(db, stored.email));
+      if (stopped && !stored?.pending) return null;
       return {
-        address: stored?.stopped ? null : (stored?.email ?? null),
+        address: stopped ? null : (stored?.email ?? null),
         pending: stored?.pending ?? null,
         canChange: true,
         signInUrl: loginUrl(page),
@@ -599,6 +603,7 @@ export const createFeedback = <R extends Request = Request>(
       writer = {
         userId: current.user.id,
         userLabel: current.user.label,
+        sessionHash: owner.sessionHash as string,
         admin: current.user.isAdmin,
       };
     } else {
@@ -683,12 +688,23 @@ export const createFeedback = <R extends Request = Request>(
         path: PATHS.seen,
       });
       if (!csrf.ok) return csrf.response;
-      const viewer = viewerKey(ownerOf(await config.readSession(req)));
+      const owner = ownerOf(await config.readSession(req));
+      const viewer = viewerKey(owner);
       if (!viewer) {
         return jsonError(401, "no_session", "Reload the page and try again.");
       }
       const at = new Date(new URL(req.url).searchParams.get("at") ?? "");
-      await markSeen(db, viewer, Number.isNaN(at.getTime()) ? null : at);
+      const upTo = Number.isNaN(at.getTime()) ? null : at;
+      await markSeen(db, viewer, upTo);
+      // Someone who left feedback as a guest and then signed in has seen that
+      // too.
+      const asGuest = viewerKey({
+        userId: null,
+        sessionHash: owner?.sessionHash ?? null,
+      });
+      if (config.updates && asGuest && asGuest !== viewer) {
+        if (await subscription(db, asGuest)) await markSeen(db, asGuest, upTo);
+      }
       return new Response(null, {
         status: 204,
         headers: { "Cache-Control": "no-store" },
@@ -748,6 +764,7 @@ export const createFeedback = <R extends Request = Request>(
       try {
         await config.updates.sendConfirmation(email, asked.token);
       } catch (err) {
+        await asked.undo();
         reportError("sending a confirmation failed", err);
         return jsonError(
           502,

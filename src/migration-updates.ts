@@ -23,16 +23,25 @@ export const up = async (db: SQL): Promise<void> => {
   // everyone last week's news.
   await db`INSERT INTO feedback_told (entry_id) SELECT id FROM feedback_entry`;
 
-  // One row per person who gets the emails, or has asked to. `viewer` is
-  // "u:<user id>" or, for a guest, "s:<session hash>", as in feedback_seen.
-  // `token` is in the link that stops the emails: it can do that and nothing
-  // else. A signed-in person's address is never here: the app looks it up.
+  // One row per address that has been emailed, kept as a hash. The token is
+  // in the link that stops the emails: it can do that and nothing else. By
+  // address and not by person, because one inbox can be behind an account and
+  // several guest sessions, and stopping has to stop them all.
+  await db`
+    CREATE TABLE feedback_address (
+      address_hash TEXT PRIMARY KEY,
+      token TEXT NOT NULL UNIQUE,
+      stopped_at TIMESTAMPTZ
+    )
+  `;
+
+  // One row per guest who has asked for the emails. `viewer` is
+  // "s:<session hash>", as in feedback_seen. A signed-in person's address is
+  // never stored: the app looks it up.
   await db`
     CREATE TABLE feedback_subscriber (
       viewer TEXT PRIMARY KEY,
-      token TEXT NOT NULL UNIQUE,
       created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-      stopped_at TIMESTAMPTZ,
       -- A guest's address, once they've confirmed it from that inbox.
       email TEXT,
       -- One they've typed and not confirmed yet. Nothing is sent to it but
@@ -58,6 +67,7 @@ export const up = async (db: SQL): Promise<void> => {
 /** Forgets guests' addresses and who has stopped the emails. */
 export const down = async (db: SQL): Promise<void> => {
   await db`DROP TABLE IF EXISTS feedback_told`;
+  await db`DROP TABLE IF EXISTS feedback_address`;
   await db`DROP TABLE IF EXISTS feedback_subscriber`;
   await db`DROP TABLE IF EXISTS feedback_confirmation`;
 };

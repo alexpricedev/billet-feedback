@@ -78,7 +78,7 @@ tickets to GitHub automatically.
   - `./admin`: the `FeedbackAdmin` Preact component
   - `./overlay`: the browser entry. It mounts itself; `mountOverlay()` returns `destroy()` for tests
   - `./overlay.css`
-- **Tables**: `feedback_item`, created by the package's first migration. The general-notes migration adds a `kind` column (`pin` or `general`) and lets a general note leave the element columns empty. The threads migration adds `feedback_entry` (replies and status changes) and `feedback_seen` (when each person last looked), plus three columns on `feedback_item`. The optional digest migration adds `notified_at`. The optional updates migration adds `feedback_told` (what each author has been emailed about), `feedback_subscriber` (guests' addresses, and who has stopped the emails) and `feedback_confirmation` (a day's count of confirmation emails, for the limits). None of them alters any table the package didn't create.
+- **Tables**: `feedback_item`, created by the package's first migration. The general-notes migration adds a `kind` column (`pin` or `general`) and lets a general note leave the element columns empty. The threads migration adds `feedback_entry` (replies and status changes) and `feedback_seen` (when each person last looked), plus three columns on `feedback_item`. The optional digest migration adds `notified_at`. The optional updates migration adds `feedback_told` (what each author has been emailed about), `feedback_subscriber` (guests' addresses), `feedback_address` (a hash of each address emailed, and whether it has stopped them) and `feedback_confirmation` (a day's count of confirmation emails, for the limits). None of them alters any table the package didn't create.
 - **Routes**:
   - `GET /feedback/api/session`
   - `GET` and `POST /feedback/api/items`
@@ -519,7 +519,7 @@ Once a day, at 17:30 UK time by default, each person whose feedback changed gets
 
 It needs **Billet 7.5.0 or later**, as step 8 does, but not step 8 itself.
 
-**Add the migration**, numbered after your last one and after the threads one. It adds three tables and changes none. Replies and status changes from before it count as sent.
+**Add the migration**, numbered after your last one and after the threads one. It adds four tables and changes none. Replies and status changes from before it count as sent.
 
 ```ts
 // src/server/database/migrations/014_feedback_updates.ts
@@ -570,8 +570,9 @@ How it behaves:
 - **Only news.** It leaves out what they did themselves, anything from before they last looked at the panel, and anything from before their own latest reply on that item. An item closed and reopened between two emails isn't mentioned.
 - **Guests are asked once they've sent something:** "Want to know when it's done?", with a box for an address. **No thanks** is remembered in that browser. The address covers everything they've sent in that browser session; a new session or device is asked again.
 - **Nothing goes to an address until it's confirmed.** One email asks, and its link opens a page with a **Confirm** button, because mail scanners open links. The link works for 7 days, and an address nobody confirms is then deleted. An address can be sent 3 of these a day and a guest can ask for 5, and only after leaving feedback.
-- **Guests' addresses are personal data.** They're kept in `feedback_subscriber`, and shown only to the guest who gave them: not to other reviewers, nor in the admin inbox. To erase one, delete its row.
+- **Guests' addresses are personal data.** They're kept in `feedback_subscriber`, and shown only to the guest who gave them: not to other reviewers, nor in the admin inbox. To erase one, delete its row. `feedback_address` keeps only a hash of it, so that a stop is remembered.
 - **Behind basic auth?** Let `/feedback/updates/stop` through without it. A mail app's unsubscribe button posts there with no password, so the proxy would refuse it and the emails would keep coming. If you can't, leave `headers` out of `send`: the link in the email still works in a browser.
+- **One email per inbox.** Someone who has left feedback from an account and as a guest, or on two devices, gets one email when the address is the same, and stopping it stops them all.
 - **"Stop these emails"** is in every email, and mail apps can show their own unsubscribe button. The link opens a page that asks first, because mail scanners open links. It works without signing in, and the same page starts them again. The route comes with `feedback.routes`, so there's nothing to mount.
 - **A refused address holds up nobody else.** That person's news is tried again each day until it's 7 days old, then dropped. The job throws afterwards so core logs the failure, by user id and not by address.
 - **Sends are spaced out,** 600 ms apart, so a provider's rate limit doesn't refuse some of them. Pass `pauseMs` to change it.

@@ -36,8 +36,9 @@ import {
   CONFIRM_DAYS,
   type EntryRow,
   forgetUnconfirmed,
+  hashAddress,
   type Row,
-  subscriberFor,
+  stopLinkFor,
   subscription,
   toEntry,
   toItem,
@@ -353,7 +354,6 @@ export const createAuthorDigest = (config: AuthorDigestConfig) => {
         AND (f.user_id IS NOT NULL OR EXISTS (
           SELECT 1 FROM feedback_subscriber g
           WHERE g.viewer = f.viewer AND g.email IS NOT NULL
-            AND g.stopped_at IS NULL
         ))
         AND (e.user_id = f.user_id) IS NOT TRUE
         AND (e.session_hash = f.session_hash) IS NOT TRUE
@@ -373,27 +373,73 @@ export const createAuthorDigest = (config: AuthorDigestConfig) => {
   const urlWithToken = (path: string, token: string): string =>
     `${new URL(readSetting(config.siteUrl)).origin}${path}?t=${token}`;
 
-  /** Send one person's email. How many items it covered; 0 for none sent. */
-  const sendTo = async (viewer: string): Promise<number> => {
-    const address = viewer.startsWith("u:")
-      ? await config.emailFor(viewer.slice(2))
+  const addressOf = async (viewer: string): Promise<string | null> =>
+    viewer.startsWith("u:")
+      ? config.emailFor(viewer.slice(2))
       : ((await subscription(db, viewer))?.email ?? null);
-    if (!address) return 0;
+
+  /**
+   * Leave out what the person at this address did themselves under an account,
+   * and anything before it on the same item. `pending` can't tell for a guest
+   * who has since signed in: only the address says it's them.
+   */
+  const withoutTheirOwn = async (
+    sql: SQL,
+    rows: PendingRow[],
+    address: string,
+  ): Promise<PendingRow[]> => {
+    const itemIds = [...new Set(rows.map((r) => String(r.item_id)))].join(",");
+    const byAccounts = (await sql`
+      SELECT user_id, item_id, max(id) AS last FROM feedback_entry
+      WHERE item_id = ANY(string_to_array(${itemIds}, ',')::bigint[])
+        AND user_id IS NOT NULL
+      GROUP BY user_id, item_id
+    `) as { user_id: string; item_id: unknown; last: unknown }[];
+    const lastOwn = new Map<number, number>();
+    const theirs = new Map<string, boolean>();
+    for (const { user_id, item_id, last } of byAccounts) {
+      if (!theirs.has(user_id)) {
+        const email = await config.emailFor(user_id);
+        theirs.set(
+          user_id,
+          !!email && hashAddress(email) === hashAddress(address),
+        );
+      }
+      if (!theirs.get(user_id)) continue;
+      const item = Number(item_id);
+      lastOwn.set(item, Math.max(lastOwn.get(item) ?? 0, Number(last)));
+    }
+    return rows.filter(
+      (r) => Number(r.id) > (lastOwn.get(Number(r.item_id)) ?? 0),
+    );
+  };
+
+  /**
+   * Send one address its email, for everyone behind it: an account, and any
+   * guest sessions that gave the same address. How many items it covered; 0
+   * for none sent.
+   */
+  const sendTo = async (
+    address: string,
+    viewers: string[],
+  ): Promise<number> => {
     // Kept even if the send fails: a provider can deliver an email and still
     // report an error, and the stop link in it has to work.
-    const { token, stopped } = await subscriberFor(db, viewer);
+    const { token, stopped } = await stopLinkFor(db, address);
     if (stopped) return 0;
     return db.begin(async (tx): Promise<number> => {
       const [lock] = (await tx`
         SELECT pg_try_advisory_xact_lock(
-          hashtext('billet-feedback:updates'), hashtext(${viewer})
+          hashtext('billet-feedback:updates'), hashtext(${hashAddress(address)})
         ) AS locked
       `) as { locked: boolean }[];
       if (!lock?.locked) return 0;
 
       // Read again under the lock: another instance may have just sent these.
-      const rows = await pending(tx, viewer);
-      if (rows.length === 0) return 0;
+      const found: PendingRow[] = [];
+      for (const viewer of viewers) found.push(...(await pending(tx, viewer)));
+      if (found.length === 0) return 0;
+      const rows = await withoutTheirOwn(tx, found, address);
 
       const byItem = new Map<number, ThreadEntry[]>();
       for (const row of rows) {
@@ -428,7 +474,7 @@ export const createAuthorDigest = (config: AuthorDigestConfig) => {
       }
       // Only what was read here: a reply that lands during the send goes
       // next time. An item deleted during the send took its entries with it.
-      const entryIds = rows.map((row) => String(row.id)).join(",");
+      const entryIds = found.map((row) => String(row.id)).join(",");
       await tx`
         INSERT INTO feedback_told (entry_id)
         SELECT id FROM feedback_entry
@@ -448,24 +494,41 @@ export const createAuthorDigest = (config: AuthorDigestConfig) => {
     const result: AuthorDigestResult = { people: 0, items: 0, failed: [] };
     if (!enabled()) return result;
     await forgetUnconfirmed(db);
-    const people = new Set((await pending(db)).map((row) => row.viewer));
+    const viewers = new Set((await pending(db)).map((row) => row.viewer));
+    const failed = (viewer: string, err: unknown) =>
+      result.failed.push({
+        person: viewer.startsWith("u:")
+          ? `user ${viewer.slice(2)}`
+          : `guest ${viewer.slice(2, 10)}`,
+        error: err instanceof Error ? err.message : String(err),
+      });
+
+    // One email per inbox, however many sessions it has given its address in.
+    const inboxes = new Map<string, { address: string; viewers: string[] }>();
+    for (const viewer of viewers) {
+      try {
+        const address = await addressOf(viewer);
+        if (!address) continue;
+        const key = hashAddress(address);
+        const inbox = inboxes.get(key) ?? { address, viewers: [] };
+        inbox.viewers.push(viewer);
+        inboxes.set(key, inbox);
+      } catch (err) {
+        failed(viewer, err);
+      }
+    }
     let first = true;
-    for (const viewer of people) {
+    for (const inbox of inboxes.values()) {
       if (!first) await Bun.sleep(config.pauseMs ?? 600);
       first = false;
       try {
-        const items = await sendTo(viewer);
+        const items = await sendTo(inbox.address, inbox.viewers);
         if (items > 0) {
           result.people++;
           result.items += items;
         }
       } catch (err) {
-        result.failed.push({
-          person: viewer.startsWith("u:")
-            ? `user ${viewer.slice(2)}`
-            : `guest ${viewer.slice(2, 10)}`,
-          error: err instanceof Error ? err.message : String(err),
-        });
+        failed(inbox.viewers[0] as string, err);
       }
     }
     return result;

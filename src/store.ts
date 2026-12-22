@@ -115,7 +115,8 @@ export const toItem = (row: Row, owner: Owner | null = null): FeedbackItem => {
 };
 
 export type Author =
-  | { userId: string; userLabel: string }
+  /** The session hash ties a reply to what they wrote as a guest before. */
+  | { userId: string; userLabel: string; sessionHash?: string }
   | { guestName: string; sessionHash: string };
 
 export const insertItem = async (
@@ -126,7 +127,7 @@ export const insertItem = async (
   const userId = "userId" in author ? author.userId : null;
   const userLabel = "userId" in author ? author.userLabel : null;
   const guestName = "guestName" in author ? author.guestName : null;
-  const sessionHash = "sessionHash" in author ? author.sessionHash : null;
+  const sessionHash = "guestName" in author ? author.sessionHash : null;
   const pin = item.kind === "general" ? null : item;
   const rows = (await db`
     INSERT INTO feedback_item (
@@ -352,7 +353,8 @@ export const addToThread = async (
   const userId = "userId" in writer ? writer.userId : null;
   const userLabel = "userId" in writer ? writer.userLabel : null;
   const guestName = "guestName" in writer ? writer.guestName : null;
-  const sessionHash = "sessionHash" in writer ? writer.sessionHash : null;
+  const sessionHash =
+    "sessionHash" in writer ? (writer.sessionHash ?? null) : null;
   const body = change.body ?? null;
   const status = change.status ?? null;
   // One statement, so the item and its entries can't disagree, with no
@@ -664,45 +666,52 @@ export const entriesFor = async (
 
 // --- The daily update's emails -----------------------------------------------
 
+/** How an address is kept where only recognising it matters. */
+export const hashAddress = (address: string): string =>
+  new CryptoHasher("sha256").update(address.trim().toLowerCase()).digest("hex");
+
 /**
- * The person's row for the daily update, made on first use: the token for
- * their stop link, and whether they've used it.
+ * The token for an address's stop link, made on first use, and whether it has
+ * been stopped.
  */
-export const subscriberFor = async (
+export const stopLinkFor = async (
   db: SQL,
-  viewer: string,
+  address: string,
 ): Promise<{ token: string; stopped: boolean }> => {
   const token = randomBytes(32).toString("hex");
   const [row] = (await db`
-    INSERT INTO feedback_subscriber (viewer, token) VALUES (${viewer}, ${token})
-    ON CONFLICT (viewer) DO UPDATE SET viewer = EXCLUDED.viewer
+    INSERT INTO feedback_address (address_hash, token)
+    VALUES (${hashAddress(address)}, ${token})
+    ON CONFLICT (address_hash) DO UPDATE SET address_hash = EXCLUDED.address_hash
     RETURNING token, stopped_at
   `) as { token: string; stopped_at: Date | null }[];
   return { token: row?.token ?? token, stopped: !!row?.stopped_at };
 };
 
-/** What's stored about someone's emails. Null when nothing is. */
+/** Whether the emails to an address have been stopped. */
+export const addressStopped = async (
+  db: SQL,
+  address: string,
+): Promise<boolean> => {
+  const [row] = (await db`
+    SELECT stopped_at FROM feedback_address
+    WHERE address_hash = ${hashAddress(address)}
+  `) as { stopped_at: Date | null }[];
+  return !!row?.stopped_at;
+};
+
+/** The address a guest has confirmed, and one still to be. */
 export const subscription = async (
   db: SQL,
   viewer: string,
-): Promise<{
-  email: string | null;
-  pending: string | null;
-  stopped: boolean;
-} | null> => {
+): Promise<{ email: string | null; pending: string | null } | null> => {
   const [row] = (await db`
-    SELECT email, stopped_at,
+    SELECT email,
       CASE WHEN confirm_sent_at > now() - make_interval(days => ${CONFIRM_DAYS}::int)
         THEN pending_email END AS pending
     FROM feedback_subscriber WHERE viewer = ${viewer}
-  `) as {
-    email: string | null;
-    pending: string | null;
-    stopped_at: Date | null;
-  }[];
-  return row
-    ? { email: row.email, pending: row.pending, stopped: !!row.stopped_at }
-    : null;
+  `) as { email: string | null; pending: string | null }[];
+  return row ?? null;
 };
 
 /** How long a confirmation link works, and an unconfirmed address is kept. */
@@ -716,17 +725,20 @@ export const CONFIRMS_PER_GUEST = 5;
  * Take down a guest's address, to be confirmed. Answers the token for the
  * confirmation link, or why there isn't one: they've left no feedback, or too
  * many confirmations have gone out today. An address already confirmed stays
- * in use until the new one is.
+ * in use until the new one is. `undo` puts everything back when the email
+ * couldn't be sent: it counts towards no limit, and the panel doesn't claim
+ * a link is on its way.
  */
 export const requestUpdates = async (
   db: SQL,
   sessionHash: string,
   email: string,
-): Promise<{ token: string } | { refused: "no_feedback" | "too_many" }> => {
+): Promise<
+  | { token: string; undo: () => Promise<void> }
+  | { refused: "no_feedback" | "too_many" }
+> => {
   const viewer = `s:${sessionHash}`;
-  const addressHash = new CryptoHasher("sha256")
-    .update(email.toLowerCase())
-    .digest("hex");
+  const addressHash = hashAddress(email);
   return db.begin(async (tx) => {
     // One at a time, so requests sent together can't pass the limits.
     await tx`SELECT pg_advisory_xact_lock(hashtext('billet-feedback:confirm'))`;
@@ -751,19 +763,27 @@ export const requestUpdates = async (
     ) {
       return { refused: "too_many" as const };
     }
-    await tx`
+    const [counted] = (await tx`
       INSERT INTO feedback_confirmation (address_hash, viewer)
       VALUES (${addressHash}, ${viewer})
-    `;
+      RETURNING id
+    `) as { id: unknown }[];
+    const [before] = (await tx`
+      SELECT pending_email, confirm_token, confirm_sent_at
+      FROM feedback_subscriber WHERE viewer = ${viewer}
+    `) as {
+      pending_email: string | null;
+      confirm_token: string | null;
+      confirm_sent_at: Date | null;
+    }[];
 
-    const stop = randomBytes(32).toString("hex");
     const confirm = randomBytes(32).toString("hex");
     // Asking again for the same address keeps its link, so whichever of the
     // two emails they open works.
     const [row] = (await tx`
       INSERT INTO feedback_subscriber AS s
-        (viewer, token, pending_email, confirm_token, confirm_sent_at)
-      VALUES (${viewer}, ${stop}, ${email}, ${confirm}, now())
+        (viewer, pending_email, confirm_token, confirm_sent_at)
+      VALUES (${viewer}, ${email}, ${confirm}, now())
       ON CONFLICT (viewer) DO UPDATE SET
         confirm_token = CASE WHEN s.pending_email = EXCLUDED.pending_email
           THEN s.confirm_token ELSE EXCLUDED.confirm_token END,
@@ -771,7 +791,32 @@ export const requestUpdates = async (
         confirm_sent_at = now()
       RETURNING confirm_token
     `) as { confirm_token: string }[];
-    return { token: row?.confirm_token ?? confirm };
+    const token = row?.confirm_token ?? confirm;
+    const sentBefore = before?.confirm_sent_at
+      ? new Date(before.confirm_sent_at).toISOString()
+      : null;
+    const undo = async (): Promise<void> => {
+      await db`
+        DELETE FROM feedback_confirmation WHERE id = ${String(counted?.id)}::bigint
+      `;
+      // Matching on the token leaves a later request alone.
+      if (before) {
+        await db`
+          UPDATE feedback_subscriber SET
+            pending_email = ${before.pending_email},
+            confirm_token = ${before.confirm_token},
+            confirm_sent_at = ${sentBefore}::text::timestamptz
+          WHERE viewer = ${viewer} AND confirm_token = ${token}
+        `;
+      } else {
+        await db`
+          DELETE FROM feedback_subscriber
+          WHERE viewer = ${viewer} AND confirm_token = ${token}
+            AND email IS NULL
+        `;
+      }
+    };
+    return { token, undo };
   });
 };
 
@@ -781,27 +826,34 @@ export const confirmation = async (
   token: string,
 ): Promise<{ address: string; confirmed: boolean } | null> => {
   const [row] = (await db`
-    SELECT email, pending_email, stopped_at FROM feedback_subscriber
+    SELECT email, pending_email FROM feedback_subscriber
     WHERE confirm_token = ${token}
       AND confirm_sent_at > now() - make_interval(days => ${CONFIRM_DAYS}::int)
-  `) as {
-    email: string | null;
-    pending_email: string | null;
-    stopped_at: Date | null;
-  }[];
+  `) as { email: string | null; pending_email: string | null }[];
   const address = row?.pending_email ?? row?.email;
   if (!row || !address) return null;
-  return { address, confirmed: !row.pending_email && !row.stopped_at };
+  return {
+    address,
+    confirmed: !row.pending_email && !(await addressStopped(db, address)),
+  };
 };
 
-/** Start sending to the address a confirmation link was sent to. */
+/**
+ * Start sending to the address a confirmation link was sent to, including
+ * when its emails had been stopped.
+ */
 export const confirmUpdates = async (db: SQL, token: string): Promise<void> => {
-  await db`
+  const [row] = (await db`
     UPDATE feedback_subscriber
-    SET email = COALESCE(pending_email, email), pending_email = NULL,
-      stopped_at = NULL
+    SET email = COALESCE(pending_email, email), pending_email = NULL
     WHERE confirm_token = ${token}
       AND confirm_sent_at > now() - make_interval(days => ${CONFIRM_DAYS}::int)
+    RETURNING email
+  `) as { email: string | null }[];
+  if (!row?.email) return;
+  await db`
+    UPDATE feedback_address SET stopped_at = NULL
+    WHERE address_hash = ${hashAddress(row.email)}
   `;
 };
 
@@ -809,7 +861,7 @@ export const confirmUpdates = async (db: SQL, token: string): Promise<void> => {
 export const forgetUnconfirmed = async (db: SQL): Promise<void> => {
   await db`
     DELETE FROM feedback_subscriber
-    WHERE viewer LIKE 's:%' AND email IS NULL
+    WHERE email IS NULL
       AND confirm_sent_at < now() - make_interval(days => ${CONFIRM_DAYS}::int)
   `;
   await db`
@@ -822,29 +874,29 @@ export const forgetUnconfirmed = async (db: SQL): Promise<void> => {
   `;
 };
 
-/** Whether the person with this stop link has stopped. Null for a bad token. */
+/** Whether this stop link has been used. Null for a bad token. */
 export const updatesStopped = async (
   db: SQL,
   token: string,
 ): Promise<boolean | null> => {
   const [row] = (await db`
-    SELECT stopped_at FROM feedback_subscriber WHERE token = ${token}
+    SELECT stopped_at FROM feedback_address WHERE token = ${token}
   `) as { stopped_at: Date | null }[];
   return row ? row.stopped_at !== null : null;
 };
 
-/** Stop or restart one person's emails. False for a bad token. */
+/** Stop or restart the emails to one address. False for a bad token. */
 export const setUpdatesStopped = async (
   db: SQL,
   token: string,
   stopped: boolean,
 ): Promise<boolean> => {
   const rows = (await db`
-    UPDATE feedback_subscriber
+    UPDATE feedback_address
     SET stopped_at = CASE WHEN ${stopped}::boolean
       THEN COALESCE(stopped_at, now()) END
     WHERE token = ${token}
-    RETURNING viewer
-  `) as { viewer: string }[];
+    RETURNING token
+  `) as { token: string }[];
   return rows.length > 0;
 };
