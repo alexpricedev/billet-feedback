@@ -1,0 +1,443 @@
+import type { SQL } from "bun";
+import { feedbackEnabled } from "./config";
+import {
+  DEFAULT_DIGEST_TIME_ZONE,
+  DIGEST_MAX_LISTED,
+  type DigestEmail,
+  readSetting,
+} from "./digest";
+import {
+  detail,
+  emailAuthor,
+  emailPage,
+  escapeHtml,
+  fitEmail,
+  HAPPENED,
+  type Happened,
+  happenedLine,
+  heading,
+  latestReplies,
+  link,
+  oneLine,
+  preview,
+  said,
+  section,
+} from "./email";
+import {
+  type FeedbackItem,
+  type FeedbackStatus,
+  itemLink,
+  PATHS,
+  type ReplyEntry,
+  type ThreadEntry,
+} from "./shared";
+import {
+  type EntryRow,
+  type Row,
+  subscriberFor,
+  toEntry,
+  toItem,
+  viewerKey,
+} from "./store";
+
+// The daily update: one email to each person whose feedback got a reply or a
+// new status since their last one. Only signed-in authors, because a guest
+// gives a name and no address.
+//
+// `feedback_told` (migration-updates.ts) has a row for each entry its item's
+// author has been emailed about. Each person is a transaction of their own:
+// their email goes out, and only then are its entries marked. A refused
+// address rolls back that person alone, and is tried again the next day until
+// the entries are UPDATE_MAX_AGE_DAYS old. An advisory lock per person means
+// that when every instance of a multi-instance deploy fires at once, each
+// person still gets one email.
+
+export interface AuthorDigestConfig {
+  db: SQL;
+  /**
+   * Deliver one email. Billet: `getEmailService().send(…)`. Pass `headers`
+   * on: they give mail apps an unsubscribe button.
+   */
+  send: (email: DigestEmail) => Promise<void>;
+  /**
+   * The address for a user id, or null to send them nothing: a deleted
+   * account, or an address nobody has proved is theirs.
+   */
+  emailFor: (userId: string) => Promise<string | null>;
+  /** The site's own URL, e.g. APP_URL. A function is read on every run. */
+  siteUrl: string | (() => string);
+  /** Shown in the subject and at the top. Billet: `APP_NAME`. */
+  appName: string | (() => string);
+  /** Cron expression for when it goes out. Defaults to 17:30 every day. */
+  schedule?: string;
+  /** IANA zone the schedule is read in. Defaults to Europe/London. */
+  timeZone?: string;
+  /** Defaults to FEEDBACK_ENABLED === "true", read on every run. */
+  enabled?: () => boolean;
+  /**
+   * How long to wait between two people's emails, in milliseconds. Providers
+   * refuse sends that come too fast. Defaults to 600: under two a second.
+   */
+  pauseMs?: number;
+}
+
+/** After the team digest at 17:00. */
+export const DEFAULT_AUTHOR_DIGEST_SCHEDULE = "30 17 * * *";
+
+/** News older than this is dropped rather than sent late. */
+export const UPDATE_MAX_AGE_DAYS = 7;
+
+export interface AuthorDigestResult {
+  /** People who were sent an email. */
+  people: number;
+  /** Items those emails covered. */
+  items: number;
+  /** People whose email the provider refused, by user id. Tried again next time. */
+  failed: { userId: string; error: string }[];
+}
+
+/** What happened to one item, as its author is told it. */
+export interface AuthorUpdate {
+  item: FeedbackItem;
+  what: Happened;
+  replies: ReplyEntry[];
+}
+
+const ORDER: Happened[] = ["done", "reply", "reopened", "wont_fix"];
+
+/**
+ * Sum up what's new on one item. Its status as it stands now is what counts,
+ * not each change on the way: an open item that was closed and reopened
+ * between two emails is back where the author last knew it. `before` is its
+ * status ahead of these entries, when a status change recorded it. Null when
+ * there's nothing to say.
+ */
+export const authorUpdate = (
+  item: FeedbackItem,
+  entries: ThreadEntry[],
+  before: FeedbackStatus | null = null,
+): AuthorUpdate | null => {
+  const replies = entries.filter((e): e is ReplyEntry => e.kind === "reply");
+  const statuses = entries.filter((e) => e.kind === "status");
+  if (statuses.length > 0 && item.status !== "open") {
+    const what = item.status === "resolved" ? "done" : "wont_fix";
+    return { item, what, replies };
+  }
+  // With nothing recorded, a first change to open means it was closed.
+  const wasClosed = before ? before !== "open" : statuses[0]?.status === "open";
+  if (statuses.length > 0 && wasClosed) {
+    return { item, what: "reopened", replies };
+  }
+  return replies.length > 0 ? { item, what: "reply", replies } : null;
+};
+
+const where = (item: FeedbackItem): string =>
+  item.kind === "general" ? "general note" : `on ${item.path}`;
+
+/** The first name, when the label is a name and not an email address. */
+const firstName = (name: string): string | null =>
+  name.includes("@") ? null : (name.trim().split(/\s+/)[0] ?? null);
+
+const linkLabel = (update: AuthorUpdate): string => {
+  if (update.what !== "reply") return "See it on the page";
+  const last = update.replies.at(-1);
+  const name = last ? firstName(last.author.name) : null;
+  return name ? `Reply to ${name}` : "Reply";
+};
+
+const earlierLine = (update: AuthorUpdate): string[] =>
+  [latestReplies(update.replies).earlier].filter(Boolean);
+
+/** The heading, and a line under it for whatever the heading leaves out. */
+const headline = (updates: AuthorUpdate[]): { title: string; sub: string } => {
+  const count = (what: Happened) =>
+    updates.filter((u) => u.what === what).length;
+  const done = count("done");
+  const replies = count("reply");
+  const rest = updates.length - done - replies;
+  if (done > 0) {
+    const others = [
+      replies === 1 ? "a new reply" : replies ? `${replies} new replies` : "",
+      rest === 1 ? "one other update" : rest ? `${rest} other updates` : "",
+    ].filter(Boolean);
+    return {
+      title:
+        done === 1
+          ? "One of your comments is done"
+          : `${done} of your comments are done`,
+      sub: others.length
+        ? `And there${replies + rest === 1 ? "’s" : " are"} ${others.join(" and ")}.`
+        : "Here’s what changed.",
+    };
+  }
+  if (replies === updates.length) {
+    return {
+      title:
+        replies === 1
+          ? "You have a new reply"
+          : `New replies on ${replies} of your comments`,
+      sub: "Here’s what was said.",
+    };
+  }
+  return {
+    title:
+      updates.length === 1
+        ? "An update on your comment"
+        : `Updates on ${updates.length} of your comments`,
+    sub: "Here’s what changed.",
+  };
+};
+
+/**
+ * One person's email. Pure. Comments, replies, names and paths were typed by
+ * other people, so the HTML escapes every one of them.
+ */
+export const renderAuthorDigest = (
+  found: AuthorUpdate[],
+  options: { appName: string; siteUrl: string; stopUrl: string },
+): Omit<DigestEmail, "to"> =>
+  fitEmail(DIGEST_MAX_LISTED, (listed) => renderListed(found, options, listed));
+
+const renderListed = (
+  found: AuthorUpdate[],
+  options: { appName: string; siteUrl: string; stopUrl: string },
+  listed: number,
+): Omit<DigestEmail, "to"> => {
+  const { appName, stopUrl } = options;
+  // Only the origin: an item's path is a whole path already.
+  const origin = new URL(options.siteUrl).origin;
+  const urlFor = (item: FeedbackItem) =>
+    `${origin}${itemLink(item.path, item.id)}`;
+  const updates = [...found].sort(
+    (a, b) =>
+      ORDER.indexOf(a.what) - ORDER.indexOf(b.what) || a.item.id - b.item.id,
+  );
+  const { title, sub } = headline(updates);
+  const subject = oneLine(`${title} on ${appName}`);
+  const shown = updates.slice(0, listed);
+  const more = updates.length - shown.length;
+  const moreLine = more > 0 ? `…and ${more} more in the feedback panel.` : "";
+  const why = `You’re getting this because you left feedback on ${appName}. We send one email a day at most, and only when something changes.`;
+
+  const text = [
+    title,
+    sub,
+    "",
+    ...shown.flatMap((u) => [
+      `${HAPPENED[u.what].label}, ${where(u.item)}`,
+      `“${preview(u.item.comment)}”`,
+      ...earlierLine(u).map((line) => `  ${line}`),
+      ...latestReplies(u.replies).shown.map(
+        (r) => `  ${emailAuthor(r.author)}: ${preview(r.body)}`,
+      ),
+      `${linkLabel(u)}: ${urlFor(u.item)}`,
+      "",
+    ]),
+    ...(moreLine ? [moreLine, ""] : []),
+    why,
+    `Stop these emails: ${stopUrl}`,
+  ].join("\n");
+
+  const [first] = shown;
+  const html = emailPage({
+    appName,
+    subject,
+    preheader: first
+      ? [first.item.comment, first.replies[0]?.body].filter(Boolean).join(" · ")
+      : sub,
+    html: `${heading(title, sub)}
+${shown
+  .map((u) =>
+    section(`${happenedLine(u.what, where(u.item))}
+<p class="t-ink" style="margin:10px 0 0;font-size:18px;line-height:1.4;font-weight:600">“${escapeHtml(preview(u.item.comment))}”</p>
+${earlierLine(u)
+  .map((line) => `<p style="margin:12px 0 0">${detail(line)}</p>`)
+  .join("")}
+${latestReplies(u.replies)
+  .shown.map((r) => said(r.author, r.body))
+  .join("\n")}
+<p style="margin:14px 0 0">${link(urlFor(u.item), linkLabel(u))}</p>`),
+  )
+  .join("\n")}
+${moreLine ? `<p style="margin:20px 0 0">${detail(moreLine)}</p>` : ""}`,
+    footerHtml: `${escapeHtml(why)}<br><br>${link(stopUrl, "Stop these emails", "muted", "")}`,
+  });
+
+  return {
+    subject,
+    html,
+    text,
+    // RFC 8058: the mail app's own unsubscribe button posts to this URL.
+    headers: {
+      "List-Unsubscribe": `<${stopUrl}>`,
+      "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+    },
+  };
+};
+
+/** An entry its item's author hasn't been told about. */
+type PendingRow = EntryRow & {
+  author_id: string;
+  /** The item's status before this entry, if a status change recorded it. */
+  status_before: FeedbackStatus | null;
+};
+
+export const createAuthorDigest = (config: AuthorDigestConfig) => {
+  const { db } = config;
+  const enabled = config.enabled ?? (() => feedbackEnabled());
+
+  /**
+   * The entries to tell people about: recent, not told yet, by someone else,
+   * and since they last looked at the panel or wrote on that item themselves.
+   * All of them, or one person's.
+   */
+  const pending = async (
+    sql: SQL,
+    userId: string | null = null,
+  ): Promise<PendingRow[]> =>
+    (await sql`
+      SELECT e.*, f.user_id AS author_id,
+        (
+          SELECT p.status FROM feedback_entry p
+          WHERE p.item_id = e.item_id AND p.kind = 'status' AND p.id < e.id
+          ORDER BY p.id DESC LIMIT 1
+        ) AS status_before
+      FROM feedback_entry e
+      JOIN feedback_item f ON f.id = e.item_id
+      LEFT JOIN feedback_seen s ON s.viewer = 'u:' || f.user_id
+      WHERE f.user_id IS NOT NULL
+        AND (${userId}::text IS NULL OR f.user_id = ${userId}::text)
+        AND e.user_id IS DISTINCT FROM f.user_id
+        AND e.created_at > now() - make_interval(days => ${UPDATE_MAX_AGE_DAYS}::int)
+        AND (s.seen_at IS NULL OR e.created_at > s.seen_at)
+        AND NOT EXISTS (
+          SELECT 1 FROM feedback_told t WHERE t.entry_id = e.id
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM feedback_entry own
+          WHERE own.item_id = e.item_id AND own.user_id = f.user_id
+            AND own.id > e.id
+        )
+      ORDER BY e.id
+    `) as PendingRow[];
+
+  /** Send one person's email. How many items it covered; 0 for none sent. */
+  const sendTo = async (userId: string): Promise<number> => {
+    const address = await config.emailFor(userId);
+    if (!address) return 0;
+    const viewer = viewerKey({ userId, sessionHash: null }) as string;
+    // Kept even if the send fails: a provider can deliver an email and still
+    // report an error, and the stop link in it has to work.
+    const { token, stopped } = await subscriberFor(db, viewer);
+    if (stopped) return 0;
+    return db.begin(async (tx): Promise<number> => {
+      const [lock] = (await tx`
+        SELECT pg_try_advisory_xact_lock(
+          hashtext('billet-feedback:updates'), hashtext(${viewer})
+        ) AS locked
+      `) as { locked: boolean }[];
+      if (!lock?.locked) return 0;
+
+      // Read again under the lock: another instance may have just sent these.
+      const rows = await pending(tx, userId);
+      if (rows.length === 0) return 0;
+
+      const byItem = new Map<number, ThreadEntry[]>();
+      for (const row of rows) {
+        const id = Number(row.item_id);
+        byItem.set(id, [...(byItem.get(id) ?? []), toEntry(row)]);
+      }
+      const itemIds = [...byItem.keys()].join(",");
+      const itemRows = (await tx`
+        SELECT * FROM feedback_item
+        WHERE id = ANY(string_to_array(${itemIds}, ',')::bigint[])
+      `) as Row[];
+      const updates = itemRows
+        .map((row) =>
+          authorUpdate(
+            toItem(row),
+            byItem.get(Number(row.id)) ?? [],
+            rows.find((r) => Number(r.item_id) === Number(row.id))
+              ?.status_before,
+          ),
+        )
+        .filter((update) => update !== null);
+
+      if (updates.length > 0) {
+        const siteUrl = readSetting(config.siteUrl);
+        const stopUrl = `${new URL(siteUrl).origin}${PATHS.updatesStop}?t=${token}`;
+        await config.send({
+          to: address,
+          ...renderAuthorDigest(updates, {
+            appName: readSetting(config.appName),
+            siteUrl,
+            stopUrl,
+          }),
+        });
+      }
+      // Only what was read here: a reply that lands during the send goes
+      // next time. An item deleted during the send took its entries with it.
+      const entryIds = rows.map((row) => String(row.id)).join(",");
+      await tx`
+        INSERT INTO feedback_told (entry_id)
+        SELECT id FROM feedback_entry
+        WHERE id = ANY(string_to_array(${entryIds}, ',')::bigint[])
+        FOR KEY SHARE
+        ON CONFLICT DO NOTHING
+      `;
+      return updates.length;
+    });
+  };
+
+  /**
+   * Send everyone's update now. The scheduled job calls this; call it
+   * yourself for a run on demand. One person's failure doesn't stop the rest.
+   */
+  const run = async (): Promise<AuthorDigestResult> => {
+    const result: AuthorDigestResult = { people: 0, items: 0, failed: [] };
+    if (!enabled()) return result;
+    const people = new Set((await pending(db)).map((row) => row.author_id));
+    let first = true;
+    for (const userId of people) {
+      if (!first) await Bun.sleep(config.pauseMs ?? 600);
+      first = false;
+      try {
+        const items = await sendTo(userId);
+        if (items > 0) {
+          result.people++;
+          result.items += items;
+        }
+      } catch (err) {
+        result.failed.push({
+          userId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    return result;
+  };
+
+  /** The entry for Billet's `JOBS` list. Not `atBoot`: a deploy sends nothing. */
+  const job = {
+    name: "feedback author updates",
+    schedule: config.schedule ?? DEFAULT_AUTHOR_DIGEST_SCHEDULE,
+    timeZone: config.timeZone ?? DEFAULT_DIGEST_TIME_ZONE,
+    // Throws once everyone has been tried, so Billet's job runner logs who
+    // was refused.
+    run: async (): Promise<AuthorDigestResult> => {
+      const result = await run();
+      if (result.failed.length > 0) {
+        throw new Error(
+          `updates sent to ${result.people}, failed for ${result.failed
+            .map((f) => `user ${f.userId} (${f.error})`)
+            .join(", ")}`,
+        );
+      }
+      return result;
+    },
+  };
+
+  return { run, job };
+};
+
+export type AuthorDigest = ReturnType<typeof createAuthorDigest>;

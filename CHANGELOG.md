@@ -2,6 +2,23 @@
 
 All notable changes to this project are documented here. This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+Added
+
+- A daily update for people who left feedback, optional (README step 9): one email to each signed-in author whose items were replied to, done, reopened or marked won't fix, with a link to each conversation. `createAuthorDigest` builds it and its `job` goes in core's `JOBS`, at 17:30 Europe/London by default. Needs Billet 7.5.0 or later.
+- A "Stop these emails" link in each update, at `/feedback/updates/stop`, and the headers for a mail app's own unsubscribe button. The route comes with `feedback.routes`.
+- An optional migration, `@alexpricedev/billet-feedback/migration-updates`, adds `feedback_told` and `feedback_subscriber`. It changes no existing table.
+
+Changed
+
+- The team digest has a new design, shared with the daily update, with dark mode. General notes are in a group of their own, and the subject says "3 new comments and 2 updates".
+- The team digest lists up to 20 items and 20 updates, down from 50 (`DIGEST_MAX_LISTED`), and the last 3 replies on each. It lists fewer when they're long: Gmail cuts off a longer email.
+
+Fixed
+
+- A reply that arrived while the panel was open, but wasn't on screen, no longer counts as seen when the panel closes.
+
 ## [0.3.1]
 
 Changed

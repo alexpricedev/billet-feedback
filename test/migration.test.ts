@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import { down } from "../src/migration";
 import { down as downGeneral, up as upGeneral } from "../src/migration-general";
 import { down as downThreads } from "../src/migration-threads";
+import { down as downUpdates } from "../src/migration-updates";
 import { insertItem, openGeneralNotes, openItemsForPath } from "../src/store";
 import { newFeedback, newGeneral } from "./fixtures";
 import { db, resetSchema, truncate } from "./helpers";
@@ -62,6 +63,7 @@ describe("migration", () => {
   });
 
   test("down drops the table and is safe to run twice", async () => {
+    await downUpdates(db);
     await downThreads(db);
     await down(db);
     await down(db);

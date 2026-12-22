@@ -12,6 +12,8 @@ export const PATHS = {
   thread: "/feedback/api/thread",
   /** POST when the panel closes: everything up to now has been seen. */
   seen: "/feedback/api/seen",
+  /** The "Stop these emails" link in the daily update. */
+  updatesStop: "/feedback/updates/stop",
   admin: "/admin/feedback",
   adminStatus: "/admin/feedback/status",
   /** A reply from the admin, a status change, or both. */
@@ -172,6 +174,11 @@ export interface PageItems {
   done: FeedbackItem[];
   /** When the person asking last looked at the panel, or null if never. */
   seenAt: string | null;
+  /**
+   * The server's time just before it read these lists. The panel sends it back
+   * on closing: anything later wasn't on screen, so it hasn't been seen.
+   */
+  loadedAt: string | null;
 }
 
 /** Who wrote a reply or changed a status. */

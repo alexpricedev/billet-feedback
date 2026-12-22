@@ -1272,6 +1272,7 @@ describe("the overlay: threads, Open and Done", () => {
                 : []),
             ],
             seenAt: "2026-11-01T00:00:00.000Z",
+            loadedAt: "2026-11-02T09:00:00.000Z",
           });
         }
         const threadOf = () => ({
@@ -1424,7 +1425,7 @@ describe("the overlay: threads, Open and Done", () => {
       row(4).click();
       expect(assign).toHaveBeenCalledWith("/contact#feedback-4");
       window.dispatchEvent(new Event("pagehide"));
-      expect(posted.some((p) => p.url === PATHS.seen)).toBe(false);
+      expect(posted.some((p) => p.url.startsWith(PATHS.seen))).toBe(false);
     } finally {
       Object.defineProperty(window.location, "assign", {
         value: realAssign,
@@ -1545,7 +1546,10 @@ describe("the overlay: threads, Open and Done", () => {
     ).click();
     await settle();
     expect(overlay.state.mode).toBe("closed");
-    expect(posted.some((p) => p.url === PATHS.seen)).toBe(true);
+    // Up to when the lists were read, not to when the panel closed.
+    expect(posted.map((p) => p.url)).toContain(
+      `${PATHS.seen}?at=${encodeURIComponent("2026-11-02T09:00:00.000Z")}`,
+    );
     overlay.destroy();
   });
 

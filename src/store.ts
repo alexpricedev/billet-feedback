@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { CryptoHasher, type SQL } from "bun";
 import type {
   EntryAuthor,
@@ -522,11 +523,27 @@ export const seenAt = async (db: SQL, viewer: string): Promise<Date | null> => {
   return row ? new Date(row.seen_at) : null;
 };
 
-/** Note that this person has seen everything up to now. */
-export const markSeen = async (db: SQL, viewer: string): Promise<void> => {
+/** The database's clock, which entries and "last seen" times are written by. */
+export const databaseTime = async (db: SQL): Promise<Date> => {
+  const [row] = (await db`SELECT now() AS now`) as { now: Date }[];
+  return row ? new Date(row.now) : new Date();
+};
+
+/**
+ * Note that this person has seen everything up to `upTo`, or up to now. Never
+ * moves the time back, nor past now.
+ */
+export const markSeen = async (
+  db: SQL,
+  viewer: string,
+  upTo: Date | null = null,
+): Promise<void> => {
+  const at = upTo ? upTo.toISOString() : null;
   await db`
-    INSERT INTO feedback_seen (viewer, seen_at) VALUES (${viewer}, now())
-    ON CONFLICT (viewer) DO UPDATE SET seen_at = now()
+    INSERT INTO feedback_seen (viewer, seen_at)
+    VALUES (${viewer}, LEAST(COALESCE(${at}::text::timestamptz, now()), now()))
+    ON CONFLICT (viewer) DO UPDATE
+      SET seen_at = GREATEST(feedback_seen.seen_at, EXCLUDED.seen_at)
   `;
 };
 
@@ -643,4 +660,50 @@ export const entriesFor = async (
     found.set(id, list);
   }
   return found;
+};
+
+// --- The daily update's emails -----------------------------------------------
+
+/**
+ * The person's row for the daily update, made on first use: the token for
+ * their stop link, and whether they've used it.
+ */
+export const subscriberFor = async (
+  db: SQL,
+  viewer: string,
+): Promise<{ token: string; stopped: boolean }> => {
+  const token = randomBytes(32).toString("hex");
+  const [row] = (await db`
+    INSERT INTO feedback_subscriber (viewer, token) VALUES (${viewer}, ${token})
+    ON CONFLICT (viewer) DO UPDATE SET viewer = EXCLUDED.viewer
+    RETURNING token, stopped_at
+  `) as { token: string; stopped_at: Date | null }[];
+  return { token: row?.token ?? token, stopped: !!row?.stopped_at };
+};
+
+/** Whether the person with this stop link has stopped. Null for a bad token. */
+export const updatesStopped = async (
+  db: SQL,
+  token: string,
+): Promise<boolean | null> => {
+  const [row] = (await db`
+    SELECT stopped_at FROM feedback_subscriber WHERE token = ${token}
+  `) as { stopped_at: Date | null }[];
+  return row ? row.stopped_at !== null : null;
+};
+
+/** Stop or restart one person's emails. False for a bad token. */
+export const setUpdatesStopped = async (
+  db: SQL,
+  token: string,
+  stopped: boolean,
+): Promise<boolean> => {
+  const rows = (await db`
+    UPDATE feedback_subscriber
+    SET stopped_at = CASE WHEN ${stopped}::boolean
+      THEN COALESCE(stopped_at, now()) END
+    WHERE token = ${token}
+    RETURNING viewer
+  `) as { viewer: string }[];
+  return rows.length > 0;
 };

@@ -6,6 +6,7 @@ import {
   waitingLine,
 } from "./admin";
 import { feedbackEnabled } from "./config";
+import { noticePage } from "./email";
 import { toAgentInstructions, toGitHubIssue } from "./format";
 import {
   type CaptchaChallenge,
@@ -22,6 +23,7 @@ import {
 import {
   addToThread,
   closedItems,
+  databaseTime,
   deleteOwnItem,
   type EntryWriter,
   entriesFor,
@@ -39,8 +41,10 @@ import {
   openItemsForPath,
   seenAt,
   setStatus,
+  setUpdatesStopped,
   threadFor,
   updateOwnItem,
+  updatesStopped,
   viewerKey,
   withSummaries,
 } from "./store";
@@ -272,6 +276,8 @@ export const createFeedback = <R extends Request = Request>(
     }
     const owner = ownerOf(await config.readSession(req));
     const viewer = viewerKey(owner);
+    // Before the lists are read, so nothing can fall between the two.
+    const loadedAt = await databaseTime(db);
     const [pins, openNotes, closed, seen] = await Promise.all([
       openItemsForPath(db, path, owner),
       openGeneralNotes(db, owner),
@@ -299,6 +305,7 @@ export const createFeedback = <R extends Request = Request>(
       notes: notes.map(markUnseen),
       done: done.map(markUnseen),
       seenAt: seen ? seen.toISOString() : null,
+      loadedAt: loadedAt.toISOString(),
     };
     return json(body);
   };
@@ -608,7 +615,11 @@ export const createFeedback = <R extends Request = Request>(
 
   // --- POST /feedback/api/seen ---------------------------------------------
 
-  /** The panel has been looked at: what's there now is no longer new. */
+  /**
+   * The panel has been looked at: what it showed is no longer new. `?at=` is
+   * when its lists were loaded, because a panel left open doesn't show what
+   * arrives later.
+   */
   const seen = async (req: R): Promise<Response> => {
     if (!isEnabled()) return notFound(req);
     if (req.method !== "POST") return methodNotAllowed("POST");
@@ -622,7 +633,8 @@ export const createFeedback = <R extends Request = Request>(
       if (!viewer) {
         return jsonError(401, "no_session", "Reload the page and try again.");
       }
-      await markSeen(db, viewer);
+      const at = new Date(new URL(req.url).searchParams.get("at") ?? "");
+      await markSeen(db, viewer, Number.isNaN(at.getTime()) ? null : at);
       return new Response(null, {
         status: 204,
         headers: { "Cache-Control": "no-store" },
@@ -631,6 +643,83 @@ export const createFeedback = <R extends Request = Request>(
       reportError("seen request failed", err);
       return jsonError(500, "server_error", "Something went wrong.");
     }
+  };
+
+  // --- GET and POST /feedback/updates/stop ----------------------------------
+
+  const notice = (
+    status: number,
+    page: Parameters<typeof noticePage>[0],
+  ): Response =>
+    new Response(noticePage(page), {
+      status,
+      headers: {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store",
+        // The token is in the URL.
+        "Referrer-Policy": "no-referrer",
+      },
+    });
+
+  /**
+   * The link in each daily update. GET only asks, because mail scanners open
+   * every link; POST does it. There's no CSRF check: the token in the URL is
+   * the proof, and a mail app's own unsubscribe button posts here with no
+   * session at all (RFC 8058).
+   */
+  const updatesStop = async (req: R): Promise<Response> => {
+    if (!isEnabled()) return notFound(req);
+    if (req.method !== "GET" && req.method !== "POST") {
+      return methodNotAllowed("GET, POST");
+    }
+    const token = new URL(req.url).searchParams.get("t") ?? "";
+    const stoppedPage = {
+      title: "You won’t get any more of these",
+      body: "Your feedback is still there, and replies still show in the feedback panel.",
+      action: { label: "Start them again", value: "start" },
+    };
+    const askPage = {
+      title: "Stop emails about your feedback?",
+      body: "We send one a day at most, when a comment of yours gets a reply or is done.",
+      action: { label: "Stop these emails", value: "stop" },
+    };
+    try {
+      if (req.method === "POST") {
+        const limited = config.rateLimit?.(req);
+        if (limited) return limited;
+        const sent = new URLSearchParams(
+          (await readCappedText(req, LIMITS.body)) ?? "",
+        );
+        const stop = sent.get("action") !== "start";
+        if (/^[0-9a-f]{64}$/.test(token)) {
+          if (await setUpdatesStopped(db, token, stop)) {
+            return notice(
+              200,
+              stop
+                ? stoppedPage
+                : {
+                    title: "You’ll get updates again",
+                    body: "One email a day at most, when a comment of yours gets a reply or is done.",
+                  },
+            );
+          }
+        }
+      } else if (/^[0-9a-f]{64}$/.test(token)) {
+        const stopped = await updatesStopped(db, token);
+        if (stopped !== null)
+          return notice(200, stopped ? stoppedPage : askPage);
+      }
+    } catch (err) {
+      reportError("stopping updates failed", err);
+      return notice(500, {
+        title: "Something went wrong",
+        body: "Nothing was changed. Try the link again in a minute.",
+      });
+    }
+    return notice(404, {
+      title: "That link doesn’t work",
+      body: "Use the “Stop these emails” link in the latest email you were sent.",
+    });
   };
 
   // --- Admin --------------------------------------------------------------
@@ -898,6 +987,7 @@ export const createFeedback = <R extends Request = Request>(
       [PATHS.itemEdit]: itemEdit,
       [PATHS.thread]: thread,
       [PATHS.seen]: seen,
+      [PATHS.updatesStop]: updatesStop,
     },
     /** Mount with the fork's admin routes. */
     adminRoutes: {
@@ -911,6 +1001,7 @@ export const createFeedback = <R extends Request = Request>(
       itemEdit,
       thread,
       seen,
+      updatesStop,
       adminList,
       adminStatus,
       adminThread,

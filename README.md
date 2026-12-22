@@ -1,10 +1,20 @@
 # @alexpricedev/billet-feedback
 
-Page annotation for Billet apps running in **staging**. Reviewers click an element on the live page, pin a comment to it, and draw arrows, boxes and text labels around it. Every item is a conversation: reviewers and the site team reply under it, as with comments in a Google Doc, and reviewers see what's been done since their last visit. The feedback goes into your app's own Postgres. Platform admins work through it in an inbox at `/admin/feedback`, reply, and copy items out as instructions for an AI coding agent or as a GitHub issue body.
+Page annotation for Billet apps running in **staging**. Reviewers comment on the live page, your team replies and marks things done, and a daily email tells each side what's new.
 
 ![The feedback panel open on a Billet page: numbered pins on the page, a "Since your last visit: 1 done, 1 new reply" banner, Open and Done tabs, and three reviewers' comments, one with a new reply from the site team](docs/hero.png)
 
-Nothing leaves the app. There's no third-party script, no second service and no token.
+## Features
+
+- **Comments pinned to the live page.** Click an element, write a comment, and draw arrows, boxes and text labels around it. General notes cover anything that isn't about one spot.
+- **Daily emails, for both sides.** Your team gets one email with the day's new comments and replies. Each signed-in reviewer gets one about their own comments: what's done, who replied, and a link straight to it on the page. A day with nothing new sends nothing, and reviewers can stop theirs from any email. Optional: [team digest](#8-email-a-daily-digest-optional), [reviewer updates](#9-email-people-about-their-own-feedback-optional).
+- **A conversation on every comment.** Reply, mark it done or reopen it, as in a Google Doc. Reviewers see what's changed since their last visit.
+- **An inbox for your team.** Search, filter, reply and resolve at `/admin/feedback`.
+- **Ready for your coding agent.** Copy one comment or a batch as agent instructions, or one as a GitHub issue body.
+- **No accounts needed.** Reviewers can comment as guests with just a name. Only the reviewer emails need them to be signed in.
+- **Your own database.** Feedback lives in your app's Postgres. There's no third-party script, no second service and no token, and the emails go through the email provider your app already uses.
+
+![Two emails in the same design. Left, to a reviewer: "2 of your comments are done", each with the team's reply and a link to the page. Right, to the team: "3 new comments, 3 updates", grouped by page, with a button to open the inbox](docs/emails.png)
 
 > **Staging only.** `FEEDBACK_ENABLED=true` opens a write surface to anyone who can reach the site, signed in or not. Set it on staging hosts and nowhere else. Putting staging behind basic auth is recommended.
 
@@ -25,10 +35,11 @@ Install and wire up @alexpricedev/billet-feedback in this Billet app.
 
 1. Read the package README first:
    https://github.com/alexpricedev/billet-feedback#readme.
-   Follow its "Wire up a Billet app" section, steps 1 to 7. Do step 8,
-   the daily email digest, only if I've asked for it. Adapt the
-   snippets to this repo's file names and signatures where they differ;
-   don't paste blindly.
+   Follow its "Wire up a Billet app" section, steps 1 to 7. Then ask
+   me whether I want the daily emails: step 8 (new feedback, to my
+   team) and step 9 (updates, to the people who left it). Both need
+   Billet 7.5.0 or later. Adapt the snippets to this repo's file names
+   and signatures where they differ; don't paste blindly.
 
 2. Read this repo's CLAUDE.md or AGENTS.md and follow its conventions.
    They override anything generic in the package README.
@@ -53,32 +64,34 @@ tickets to GitHub automatically.
 
 - **Package**: `@alexpricedev/billet-feedback`
 - **Install**: `bun add @alexpricedev/billet-feedback` (see [step 1](#1-install-and-add-the-migration))
-- **Requires**: Billet 7.3.0 or later (read `.billet-version`), for the `BUNDLES` list the overlay's bundles are registered in. On an older core, stop: core needs updating first. The optional daily digest (step 8) needs Billet 7.5.0 or later.
+- **Requires**: Billet 7.3.0 or later (read `.billet-version`), for the `BUNDLES` list the overlay's bundles are registered in. On an older core, stop: core needs updating first. The optional daily emails (steps 8 and 9) need Billet 7.5.0 or later.
 - **Runtime**: Bun 1.2 or later, PostgreSQL. Uses Bun's `SQL`. `preact` is a peer dependency, for the admin list only.
 - **Env**: `FEEDBACK_ENABLED` (`true` turns it on, staging only), `FEEDBACK_POSITION` (where the button sits; defaults to `bottom-right`) and `FEEDBACK_DIGEST_TO` (optional: comma-separated addresses for the daily digest)
 - **Exports**:
-  - `.`: `createFeedback`, `createDigest`, the copy formats and the types
+  - `.`: `createFeedback`, `createDigest`, `createAuthorDigest`, the copy formats and the types
   - `./migration`: `up` and `down`
   - `./migration-general`: `up` and `down` for general notes (required, step 1)
   - `./migration-threads`: `up` and `down` for replies and status history (required, step 1)
   - `./migration-digest`: `up` and `down` for the digest's `notified_at` column (optional, step 8)
+  - `./migration-updates`: `up` and `down` for the daily update to people who left feedback (optional, step 9)
   - `./config`: `feedbackEnabled`, `feedbackEnvProblem`, `feedbackPosition` and `POSITION_META`, with no server imports
   - `./admin`: the `FeedbackAdmin` Preact component
   - `./overlay`: the browser entry. It mounts itself; `mountOverlay()` returns `destroy()` for tests
   - `./overlay.css`
-- **Tables**: `feedback_item`, created by the package's first migration. The general-notes migration adds a `kind` column (`pin` or `general`) and lets a general note leave the element columns empty. The threads migration adds `feedback_entry` (replies and status changes) and `feedback_seen` (when each person last looked), plus three columns on `feedback_item`. The optional digest migration adds `notified_at`. None of them alters any table the package didn't create.
+- **Tables**: `feedback_item`, created by the package's first migration. The general-notes migration adds a `kind` column (`pin` or `general`) and lets a general note leave the element columns empty. The threads migration adds `feedback_entry` (replies and status changes) and `feedback_seen` (when each person last looked), plus three columns on `feedback_item`. The optional digest migration adds `notified_at`. The optional updates migration adds `feedback_told` (what each author has been emailed about) and `feedback_subscriber` (who has stopped the emails). None of them alters any table the package didn't create.
 - **Routes**:
   - `GET /feedback/api/session`
   - `GET` and `POST /feedback/api/items`
   - `POST /feedback/api/items/edit` (an author changing or deleting their own item)
   - `GET` and `POST /feedback/api/thread` (read an item's thread; reply, mark it done or reopen it)
   - `POST /feedback/api/seen` (the panel closing: everything so far has been seen)
+  - `GET` and `POST /feedback/updates/stop` (the "Stop these emails" link, step 9)
   - `GET /admin/feedback`
   - `POST /admin/feedback/thread` (an admin's reply and/or status change)
   - `POST /admin/feedback/status`
   
   All of them answer 404 while the flag is off.
-- **Side effects**: none at import. The overlay bundle only reaches a page when the flag is on. The digest runs only once the fork adds `feedbackDigest.job` to core's `JOBS`.
+- **Side effects**: none at import. The overlay bundle only reaches a page when the flag is on. The daily emails run only once the fork adds their jobs (`feedbackDigest.job`, `feedbackUpdates.job`) to core's `JOBS`.
 - **Verify the install**:
   1. With `FEEDBACK_ENABLED=true`, open any page and click **Feedback**.
   2. Write a comment and press **Send**: that's a general note.
@@ -442,7 +455,7 @@ Without the tag, the button goes bottom right.
 
 ### 8. Email a daily digest (optional)
 
-Once a day, at 17:00 UK time by default, the app emails a list of the feedback that arrived since the last digest. Each page's items are grouped together, with a short preview of each comment and links into `/admin/feedback`. A second section, **Replies and reopened**, lists reviewers' replies and status changes on older items, unless someone on the team has answered since. A day with nothing new sends nothing. It runs only while `FEEDBACK_ENABLED=true` and `FEEDBACK_DIGEST_TO` lists at least one address.
+Once a day, at 17:00 UK time by default, the app emails a list of the feedback that arrived since the last digest. Each page's items are grouped together, then the general notes, with a short preview of each comment and links into `/admin/feedback`. A last section, **Updates on earlier comments**, lists reviewers' replies and status changes on older items, unless someone on the team has answered since. A day with nothing new sends nothing. It runs only while `FEEDBACK_ENABLED=true` and `FEEDBACK_DIGEST_TO` lists at least one address.
 
 This step needs **Billet 7.5.0 or later**, for `EmailService.send` and the `JOBS` list in `src/server/services/jobs.ts`. Steps 1 to 7 don't, so on an older core leave the digest out until you update.
 
@@ -493,10 +506,64 @@ How it behaves:
 - **Not at boot.** The entry has no `atBoot`, so a deploy never sends one.
 - **Only open items.** A new item resolved or marked won't fix before the digest goes out is left out, and isn't sent later either. An item edited after its digest isn't sent again. A reply is sent once, like an item, and a reply on an item that's new in the same digest is left out of the second section.
 - **No backlog while nobody is listed.** While `FEEDBACK_DIGEST_TO` is empty, each run counts new items as sent, so setting it later starts from that day rather than mailing everything since the migration.
-- **Long lists are cut short.** The email lists the oldest 50 items and counts the rest, with a link to the admin list.
+- **Long lists are cut short.** The email lists up to 20 items, oldest first, and updates on up to 20 more, and counts the rest. It lists fewer when the comments are long, to stay under the size where Gmail cuts an email off.
 - **One email per address, and one bad address doesn't spam the rest.** If at least one address gets the email, the items count as sent and the job throws afterwards so core logs which addresses were refused. Only a run where every send failed is tried again.
 
 To change the time, pass `schedule` (a cron expression) and `timeZone` (an IANA zone) to `createDigest`. To send one now, for example to check the wiring on staging, call `feedbackDigest.run()`. It resolves to what happened: `{ sent: true, items, updates, recipients }` (`updates` counts the replies and status changes in the second section), or `{ sent: false, reason }` with `disabled`, `no_recipients`, `busy` or `nothing_new`.
+
+### 9. Email people about their own feedback (optional)
+
+Once a day, at 17:30 UK time by default, each signed-in person whose feedback changed gets one email: what's done, new replies, and anything reopened or marked won't fix. Each item links to its conversation on its page (`/about#feedback-42`). Someone with nothing new gets nothing. Guests give a name and no address, so they get no email.
+
+It needs **Billet 7.5.0 or later**, as step 8 does, but not step 8 itself.
+
+**Add the migration**, numbered after your last one and after the threads one. It adds two tables and changes none. Replies and status changes from before it count as sent.
+
+```ts
+// src/server/database/migrations/014_feedback_updates.ts
+export { down, up } from "@alexpricedev/billet-feedback/migration-updates";
+```
+
+**Create it** in `src/server/services/feedback.ts`:
+
+```ts
+import { createAuthorDigest } from "@alexpricedev/billet-feedback";
+
+export const feedbackUpdates = createAuthorDigest({
+  db,
+  // `headers` gives mail apps their own unsubscribe button. Pass it on.
+  send: ({ to, subject, html, text, headers }) =>
+    getEmailService().send({ to: { email: to }, subject, html, text, headers }),
+  // Only an address its owner has proved is theirs.
+  emailFor: async (userId) => {
+    const [user] = await db`
+      SELECT email FROM users
+      WHERE id::text = ${userId} AND email_verified_at IS NOT NULL
+    `;
+    return user?.email ?? null;
+  },
+  siteUrl: () => process.env.APP_URL as string,
+  appName: () => process.env.APP_NAME as string,
+});
+```
+
+**Add it to `JOBS`** in `src/server/services/jobs.ts`, after `feedbackDigest.job` if you have it:
+
+```ts
+  // billet-feedback: the daily update to people who left feedback (staging only).
+  feedbackUpdates.job,
+```
+
+How it behaves:
+
+- **Only news.** It leaves out what they did themselves, anything from before they last looked at the panel, and anything from before their own latest reply on that item. An item closed and reopened between two emails isn't mentioned.
+- **Behind basic auth?** Let `/feedback/updates/stop` through without it. A mail app's unsubscribe button posts there with no password, so the proxy would refuse it and the emails would keep coming. If you can't, leave `headers` out of `send`: the link in the email still works in a browser.
+- **"Stop these emails"** is in every email, and mail apps can show their own unsubscribe button. The link opens a page that asks first, because mail scanners open links. It works without signing in, and the same page starts them again. The route comes with `feedback.routes`, so there's nothing to mount.
+- **A refused address holds up nobody else.** That person's news is tried again each day until it's 7 days old, then dropped. The job throws afterwards so core logs the failure, by user id and not by address.
+- **Sends are spaced out,** 600 ms apart, so a provider's rate limit doesn't refuse some of them. Pass `pauseMs` to change it.
+- **One email per person, not per instance,** through a Postgres advisory lock. It never runs at boot, and only while `FEEDBACK_ENABLED=true`.
+
+To send now, for example to check the wiring on staging, call `feedbackUpdates.run()`. It resolves to `{ people, items, failed }`.
 
 ## Getting feedback out
 
@@ -568,7 +635,7 @@ The digest (`createDigest`, [step 8](#8-email-a-daily-digest-optional)) takes it
 
 ## Not in v1
 
-Screenshots, editing or deleting a reply, notifications other than the daily digest, and creating tickets automatically. On phones the panel works as a bottom sheet, but drawing with touch hasn't been tested. A later version may add a small separate service that creates GitHub issues from the agent and ticket formats, keeping the token off the Billet app.
+Screenshots, editing or deleting a reply, notifications other than the daily emails, emails to guests, and creating tickets automatically. On phones the panel works as a bottom sheet, but drawing with touch hasn't been tested. A later version may add a small separate service that creates GitHub issues from the agent and ticket formats, keeping the token off the Billet app.
 
 Pins and shapes are placed in document coordinates, so on an element with `position: fixed` they drift when the page scrolls.
 

@@ -1,5 +1,13 @@
 export type { AdminOpened, AdminPageProps, AdminRow } from "./admin";
 export {
+  type AuthorDigest,
+  type AuthorDigestConfig,
+  type AuthorDigestResult,
+  createAuthorDigest,
+  DEFAULT_AUTHOR_DIGEST_SCHEDULE,
+  UPDATE_MAX_AGE_DAYS,
+} from "./author-digest";
+export {
   DIGEST_TO_ENV_VAR,
   FEEDBACK_ENV_VAR,
   feedbackDigestRecipients,

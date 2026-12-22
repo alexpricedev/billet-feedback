@@ -4,6 +4,7 @@ import { down, up } from "../src/migration";
 import { up as upDigest } from "../src/migration-digest";
 import { up as upGeneral } from "../src/migration-general";
 import { down as downThreads, up as upThreads } from "../src/migration-threads";
+import { down as downUpdates } from "../src/migration-updates";
 import {
   addToThread,
   closedItems,
@@ -38,6 +39,7 @@ describe("threads migration", () => {
       new SQL(process.env.DATABASE_URL as string, { max: 1 });
     const before = connect();
     try {
+      await downUpdates(before);
       await downThreads(before);
       await down(before);
       await up(before);
@@ -56,7 +58,9 @@ describe("threads migration", () => {
       expect(rows[1].last_activity_at).toEqual(rows[1].updated_at);
       expect(rows[0].admin_seen_at).toEqual(rows[0].updated_at);
 
+      await downUpdates(before);
       await downThreads(before);
+      await downUpdates(before);
       await downThreads(before);
       const [entry] =
         await before`SELECT to_regclass('feedback_entry') AS name`;
