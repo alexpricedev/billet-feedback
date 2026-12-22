@@ -5,7 +5,8 @@ import {
   inboxUrl,
   waitingLine,
 } from "./admin";
-import { feedbackEnabled } from "./config";
+import type { AuthorDigest } from "./author-digest";
+import { feedbackEnabled, looksLikeEmail } from "./config";
 import { noticePage } from "./email";
 import { toAgentInstructions, toGitHubIssue } from "./format";
 import {
@@ -19,10 +20,14 @@ import {
   type SessionInfo,
   STATUS_LABELS,
   type ThreadResponse,
+  type UpdatesState,
 } from "./shared";
 import {
+  addressStopped,
   addToThread,
   closedItems,
+  confirmation,
+  confirmUpdates,
   databaseTime,
   deleteOwnItem,
   type EntryWriter,
@@ -39,9 +44,11 @@ import {
   type Owner,
   openGeneralNotes,
   openItemsForPath,
+  requestUpdates,
   seenAt,
   setStatus,
   setUpdatesStopped,
+  subscription,
   threadFor,
   updateOwnItem,
   updatesStopped,
@@ -116,6 +123,12 @@ export interface FeedbackConfig<R extends Request = Request> {
   notFound?: (req: R) => Response | Promise<Response>;
   /** Show a one-off message on the next page (Billet: `setFlashCookie`). */
   flash?: (req: R, text: string, type: "success" | "error") => void;
+  /**
+   * The daily update from `createAuthorDigest`, when the app sends it. The
+   * panel then offers guests a way to get it too. Leave it out and the panel
+   * never mentions emails.
+   */
+  updates?: Pick<AuthorDigest, "sendConfirmation" | "emailFor">;
   /** Where to send someone who must sign in. Defaults to /login?next=… */
   loginUrl?: (next: string) => string;
   onError?: (message: string, err: unknown) => void;
@@ -220,6 +233,42 @@ export const createFeedback = <R extends Request = Request>(
 
   const captchaOn = (): boolean => config.captcha?.enabled() ?? false;
 
+  /** Where this person's updates go, for the panel. */
+  const updatesState = async (
+    current: FeedbackSession,
+    /** The page to come back to after signing in. */
+    page: string,
+  ): Promise<UpdatesState | null> => {
+    if (!config.updates) return null;
+    try {
+      const owner: Owner = {
+        userId: current.user?.id ?? null,
+        sessionHash: hashSession(current.sessionId),
+      };
+      if (current.user) {
+        const address = await config.updates.emailFor(current.user.id);
+        if (address && (await addressStopped(db, address))) return null;
+        return address
+          ? { address, pending: null, canChange: false, signInUrl: null }
+          : null;
+      }
+      const stored = await subscription(db, viewerKey(owner) as string);
+      const stopped =
+        !!stored?.email && (await addressStopped(db, stored.email));
+      if (stopped && !stored?.pending) return null;
+      return {
+        address: stopped ? null : (stored?.email ?? null),
+        pending: stored?.pending ?? null,
+        canChange: true,
+        signInUrl: loginUrl(page),
+      };
+    } catch (err) {
+      // Leaving feedback has to work whatever is wrong with the emails.
+      reportError("reading the updates address failed", err);
+      return null;
+    }
+  };
+
   // --- GET /feedback/api/session ------------------------------------------
 
   const session = async (req: R): Promise<Response> => {
@@ -248,6 +297,15 @@ export const createFeedback = <R extends Request = Request>(
         PATHS.thread,
       ),
       seenToken: await config.csrfToken(current.sessionId, "POST", PATHS.seen),
+      updatesToken: await config.csrfToken(
+        current.sessionId,
+        "POST",
+        PATHS.updates,
+      ),
+      updates: await updatesState(
+        current,
+        readPath(new URL(req.url).searchParams.get("path")) ?? "/",
+      ),
       captcha:
         !current.user && captchaOn() && config.captcha
           ? config.captcha.issue()
@@ -545,6 +603,7 @@ export const createFeedback = <R extends Request = Request>(
       writer = {
         userId: current.user.id,
         userLabel: current.user.label,
+        sessionHash: owner.sessionHash as string,
         admin: current.user.isAdmin,
       };
     } else {
@@ -629,12 +688,23 @@ export const createFeedback = <R extends Request = Request>(
         path: PATHS.seen,
       });
       if (!csrf.ok) return csrf.response;
-      const viewer = viewerKey(ownerOf(await config.readSession(req)));
+      const owner = ownerOf(await config.readSession(req));
+      const viewer = viewerKey(owner);
       if (!viewer) {
         return jsonError(401, "no_session", "Reload the page and try again.");
       }
       const at = new Date(new URL(req.url).searchParams.get("at") ?? "");
-      await markSeen(db, viewer, Number.isNaN(at.getTime()) ? null : at);
+      const upTo = Number.isNaN(at.getTime()) ? null : at;
+      await markSeen(db, viewer, upTo);
+      // Someone who left feedback as a guest and then signed in has seen that
+      // too.
+      const asGuest = viewerKey({
+        userId: null,
+        sessionHash: owner?.sessionHash ?? null,
+      });
+      if (config.updates && asGuest && asGuest !== viewer) {
+        if (await subscription(db, asGuest)) await markSeen(db, asGuest, upTo);
+      }
       return new Response(null, {
         status: 204,
         headers: { "Cache-Control": "no-store" },
@@ -645,7 +715,72 @@ export const createFeedback = <R extends Request = Request>(
     }
   };
 
-  // --- GET and POST /feedback/updates/stop ----------------------------------
+  // --- POST /feedback/api/updates -------------------------------------------
+
+  /** A guest giving the address their updates should go to. */
+  const updates = async (req: R): Promise<Response> => {
+    if (!isEnabled() || !config.updates) return notFound(req);
+    if (req.method !== "POST") return methodNotAllowed("POST");
+    try {
+      const limited = config.rateLimit?.(req);
+      if (limited) return limited;
+      const csrf = await config.checkCsrf(req, {
+        method: "POST",
+        path: PATHS.updates,
+      });
+      if (!csrf.ok) return csrf.response;
+      const body = await readJsonBody(req);
+      if (!body.ok) return body.response;
+      const raw = (body.value as { email?: unknown } | null)?.email;
+      const email = typeof raw === "string" ? raw.trim() : "";
+      if (email.length > LIMITS.email || !looksLikeEmail(email)) {
+        return jsonError(400, "invalid_email", "Check the email address.");
+      }
+      const current = await config.readSession(req);
+      if (!current) {
+        return jsonError(401, "no_session", "Reload the page and try again.");
+      }
+      if (current.user) {
+        return jsonError(
+          400,
+          "signed_in",
+          "Updates go to the address on your account.",
+        );
+      }
+      const asked = await requestUpdates(
+        db,
+        hashSession(current.sessionId),
+        email,
+      );
+      if ("refused" in asked) {
+        return asked.refused === "no_feedback"
+          ? jsonError(400, "no_feedback", "Leave a comment first.")
+          : jsonError(
+              429,
+              "too_many",
+              "We’ve sent a few of these today. Check that inbox, or try again tomorrow.",
+            );
+      }
+      try {
+        await config.updates.sendConfirmation(email, asked.token);
+      } catch (err) {
+        await asked.undo();
+        reportError("sending a confirmation failed", err);
+        return jsonError(
+          502,
+          "not_sent",
+          "Couldn’t send to that address. Check it, or try again later.",
+        );
+      }
+      const page = readPath((body.value as { path?: unknown }).path) ?? "/";
+      return json({ updates: await updatesState(current, page) }, 201);
+    } catch (err) {
+      reportError("updates request failed", err);
+      return jsonError(500, "server_error", "Something went wrong.");
+    }
+  };
+
+  // --- GET and POST /feedback/updates/confirm -------------------------------
 
   const notice = (
     status: number,
@@ -661,6 +796,60 @@ export const createFeedback = <R extends Request = Request>(
       },
     });
 
+  /** A link token, or null when it isn't one. */
+  const linkToken = (req: R): string | null => {
+    const token = new URL(req.url).searchParams.get("t") ?? "";
+    return /^[0-9a-f]{64}$/.test(token) ? token : null;
+  };
+
+  /**
+   * The link in the confirmation email. As with the stop link, GET only asks
+   * (a mail scanner opening it mustn't sign someone up) and the token is the
+   * proof, so it works on any device.
+   */
+  const updatesConfirm = async (req: R): Promise<Response> => {
+    if (!isEnabled() || !config.updates) return notFound(req);
+    if (req.method !== "GET" && req.method !== "POST") {
+      return methodNotAllowed("GET, POST");
+    }
+    try {
+      const token = linkToken(req);
+      const found = token ? await confirmation(db, token) : null;
+      if (token && found) {
+        if (req.method === "POST" && !found.confirmed) {
+          const limited = config.rateLimit?.(req);
+          if (limited) return limited;
+          await confirmUpdates(db, token);
+        }
+        return notice(
+          200,
+          req.method === "POST" || found.confirmed
+            ? {
+                title: "You’re all set",
+                body: `We’ll email ${found.address} when your comments get a reply or are done. One email a day at most.`,
+              }
+            : {
+                title: "Get updates on your feedback?",
+                body: `We’ll email ${found.address} when your comments get a reply or are done. One email a day at most.`,
+                action: { label: "Confirm", value: "confirm" },
+              },
+        );
+      }
+    } catch (err) {
+      reportError("confirming updates failed", err);
+      return notice(500, {
+        title: "Something went wrong",
+        body: "Nothing was changed. Try the link again in a minute.",
+      });
+    }
+    return notice(404, {
+      title: "That link doesn’t work any more",
+      body: "Open the feedback panel where you left your comment and ask for a new one.",
+    });
+  };
+
+  // --- GET and POST /feedback/updates/stop ----------------------------------
+
   /**
    * The link in each daily update. GET only asks, because mail scanners open
    * every link; POST does it. There's no CSRF check: the token in the URL is
@@ -672,7 +861,7 @@ export const createFeedback = <R extends Request = Request>(
     if (req.method !== "GET" && req.method !== "POST") {
       return methodNotAllowed("GET, POST");
     }
-    const token = new URL(req.url).searchParams.get("t") ?? "";
+    const token = linkToken(req);
     const stoppedPage = {
       title: "You won’t get any more of these",
       body: "Your feedback is still there, and replies still show in the feedback panel.",
@@ -691,7 +880,7 @@ export const createFeedback = <R extends Request = Request>(
           (await readCappedText(req, LIMITS.body)) ?? "",
         );
         const stop = sent.get("action") !== "start";
-        if (/^[0-9a-f]{64}$/.test(token)) {
+        if (token) {
           if (await setUpdatesStopped(db, token, stop)) {
             return notice(
               200,
@@ -704,7 +893,7 @@ export const createFeedback = <R extends Request = Request>(
             );
           }
         }
-      } else if (/^[0-9a-f]{64}$/.test(token)) {
+      } else if (token) {
         const stopped = await updatesStopped(db, token);
         if (stopped !== null)
           return notice(200, stopped ? stoppedPage : askPage);
@@ -987,6 +1176,8 @@ export const createFeedback = <R extends Request = Request>(
       [PATHS.itemEdit]: itemEdit,
       [PATHS.thread]: thread,
       [PATHS.seen]: seen,
+      [PATHS.updates]: updates,
+      [PATHS.updatesConfirm]: updatesConfirm,
       [PATHS.updatesStop]: updatesStop,
     },
     /** Mount with the fork's admin routes. */
@@ -1001,6 +1192,8 @@ export const createFeedback = <R extends Request = Request>(
       itemEdit,
       thread,
       seen,
+      updates,
+      updatesConfirm,
       updatesStop,
       adminList,
       adminStatus,

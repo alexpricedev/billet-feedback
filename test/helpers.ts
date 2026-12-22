@@ -65,5 +65,5 @@ export const resetSchema = async (): Promise<void> => {
 };
 
 export const truncate = async (): Promise<void> => {
-  await db`TRUNCATE feedback_item, feedback_entry, feedback_seen, feedback_told, feedback_subscriber RESTART IDENTITY`;
+  await db`TRUNCATE feedback_item, feedback_entry, feedback_seen, feedback_told, feedback_address, feedback_subscriber, feedback_confirmation RESTART IDENTITY`;
 };

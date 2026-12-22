@@ -7,11 +7,11 @@ Page annotation for Billet apps running in **staging**. Reviewers comment on the
 ## Features
 
 - **Comments pinned to the live page.** Click an element, write a comment, and draw arrows, boxes and text labels around it. General notes cover anything that isn't about one spot.
-- **Daily emails, for both sides.** Your team gets one email with the day's new comments and replies. Each signed-in reviewer gets one about their own comments: what's done, who replied, and a link straight to it on the page. A day with nothing new sends nothing, and reviewers can stop theirs from any email. Optional: [team digest](#8-email-a-daily-digest-optional), [reviewer updates](#9-email-people-about-their-own-feedback-optional).
+- **Daily emails, for both sides.** Your team gets one email with the day's new comments and replies. Each reviewer gets one about their own comments: what's done, who replied, and a link straight to it on the page. A day with nothing new sends nothing, and reviewers can stop theirs from any email. Guests are offered them after they comment, and confirm their address first. Optional: [team digest](#8-email-a-daily-digest-optional), [reviewer updates](#9-email-people-about-their-own-feedback-optional).
 - **A conversation on every comment.** Reply, mark it done or reopen it, as in a Google Doc. Reviewers see what's changed since their last visit.
 - **An inbox for your team.** Search, filter, reply and resolve at `/admin/feedback`.
 - **Ready for your coding agent.** Copy one comment or a batch as agent instructions, or one as a GitHub issue body.
-- **No accounts needed.** Reviewers can comment as guests with just a name. Only the reviewer emails need them to be signed in.
+- **No accounts needed.** Reviewers can comment as guests with just a name, and give an email address only if they want updates.
 - **Your own database.** Feedback lives in your app's Postgres. There's no third-party script, no second service and no token, and the emails go through the email provider your app already uses.
 
 ![Two emails in the same design. Left, to a reviewer: "2 of your comments are done", each with the team's reply and a link to the page. Right, to the team: "3 new comments, 3 updates", grouped by page, with a button to open the inbox](docs/emails.png)
@@ -78,13 +78,15 @@ tickets to GitHub automatically.
   - `./admin`: the `FeedbackAdmin` Preact component
   - `./overlay`: the browser entry. It mounts itself; `mountOverlay()` returns `destroy()` for tests
   - `./overlay.css`
-- **Tables**: `feedback_item`, created by the package's first migration. The general-notes migration adds a `kind` column (`pin` or `general`) and lets a general note leave the element columns empty. The threads migration adds `feedback_entry` (replies and status changes) and `feedback_seen` (when each person last looked), plus three columns on `feedback_item`. The optional digest migration adds `notified_at`. The optional updates migration adds `feedback_told` (what each author has been emailed about) and `feedback_subscriber` (who has stopped the emails). None of them alters any table the package didn't create.
+- **Tables**: `feedback_item`, created by the package's first migration. The general-notes migration adds a `kind` column (`pin` or `general`) and lets a general note leave the element columns empty. The threads migration adds `feedback_entry` (replies and status changes) and `feedback_seen` (when each person last looked), plus three columns on `feedback_item`. The optional digest migration adds `notified_at`. The optional updates migration adds `feedback_told` (what each author has been emailed about), `feedback_subscriber` (guests' addresses), `feedback_address` (a hash of each address emailed, and whether it has stopped them) and `feedback_confirmation` (a day's count of confirmation emails, for the limits). None of them alters any table the package didn't create.
 - **Routes**:
   - `GET /feedback/api/session`
   - `GET` and `POST /feedback/api/items`
   - `POST /feedback/api/items/edit` (an author changing or deleting their own item)
   - `GET` and `POST /feedback/api/thread` (read an item's thread; reply, mark it done or reopen it)
   - `POST /feedback/api/seen` (the panel closing: everything so far has been seen)
+  - `POST /feedback/api/updates` (a guest giving an address for updates, step 9)
+  - `GET` and `POST /feedback/updates/confirm` (the link that confirms it, step 9)
   - `GET` and `POST /feedback/updates/stop` (the "Stop these emails" link, step 9)
   - `GET /admin/feedback`
   - `POST /admin/feedback/thread` (an admin's reply and/or status change)
@@ -513,18 +515,18 @@ To change the time, pass `schedule` (a cron expression) and `timeZone` (an IANA 
 
 ### 9. Email people about their own feedback (optional)
 
-Once a day, at 17:30 UK time by default, each signed-in person whose feedback changed gets one email: what's done, new replies, and anything reopened or marked won't fix. Each item links to its conversation on its page (`/about#feedback-42`). Someone with nothing new gets nothing. Guests give a name and no address, so they get no email.
+Once a day, at 17:30 UK time by default, each person whose feedback changed gets one email: what's done, new replies, and anything reopened or marked won't fix. Each item links to its conversation on its page (`/about#feedback-42`). Someone with nothing new gets nothing. Signed-in people get it at their account's address. Guests can ask for it in the panel.
 
 It needs **Billet 7.5.0 or later**, as step 8 does, but not step 8 itself.
 
-**Add the migration**, numbered after your last one and after the threads one. It adds two tables and changes none. Replies and status changes from before it count as sent.
+**Add the migration**, numbered after your last one and after the threads one. It adds four tables and changes none. Replies and status changes from before it count as sent.
 
 ```ts
 // src/server/database/migrations/014_feedback_updates.ts
 export { down, up } from "@alexpricedev/billet-feedback/migration-updates";
 ```
 
-**Create it** in `src/server/services/feedback.ts`:
+**Create it** in `src/server/services/feedback.ts`, above `feedback`:
 
 ```ts
 import { createAuthorDigest } from "@alexpricedev/billet-feedback";
@@ -547,6 +549,15 @@ export const feedbackUpdates = createAuthorDigest({
 });
 ```
 
+**Pass it to `createFeedback`,** so the panel can offer it to guests. Without this line, signed-in people still get their emails and the panel never mentions them:
+
+```ts
+export const feedback = createFeedback<BunRequest>({
+  // …as in step 2…
+  updates: feedbackUpdates,
+});
+```
+
 **Add it to `JOBS`** in `src/server/services/jobs.ts`, after `feedbackDigest.job` if you have it:
 
 ```ts
@@ -557,7 +568,11 @@ export const feedbackUpdates = createAuthorDigest({
 How it behaves:
 
 - **Only news.** It leaves out what they did themselves, anything from before they last looked at the panel, and anything from before their own latest reply on that item. An item closed and reopened between two emails isn't mentioned.
+- **Guests are asked once they've sent something:** "Want to know when it's done?", with a box for an address. **No thanks** is remembered in that browser. The address covers everything they've sent in that browser session; a new session or device is asked again.
+- **Nothing goes to an address until it's confirmed.** One email asks, and its link opens a page with a **Confirm** button, because mail scanners open links. The link works for 7 days, and an address nobody confirms is then deleted. An address can be sent 3 of these a day and a guest can ask for 5, and only after leaving feedback.
+- **Guests' addresses are personal data.** They're kept in `feedback_subscriber`, and shown only to the guest who gave them: not to other reviewers, nor in the admin inbox. To erase one, delete its row. `feedback_address` keeps only a hash of it, so that a stop is remembered.
 - **Behind basic auth?** Let `/feedback/updates/stop` through without it. A mail app's unsubscribe button posts there with no password, so the proxy would refuse it and the emails would keep coming. If you can't, leave `headers` out of `send`: the link in the email still works in a browser.
+- **One email per inbox.** Someone who has left feedback from an account and as a guest, or on two devices, gets one email when the address is the same, and stopping it stops them all.
 - **"Stop these emails"** is in every email, and mail apps can show their own unsubscribe button. The link opens a page that asks first, because mail scanners open links. It works without signing in, and the same page starts them again. The route comes with `feedback.routes`, so there's nothing to mount.
 - **A refused address holds up nobody else.** That person's news is tried again each day until it's 7 days old, then dropped. The job throws afterwards so core logs the failure, by user id and not by address.
 - **Sends are spaced out,** 600 ms apart, so a provider's rate limit doesn't refuse some of them. Pass `pauseMs` to change it.
@@ -635,7 +650,7 @@ The digest (`createDigest`, [step 8](#8-email-a-daily-digest-optional)) takes it
 
 ## Not in v1
 
-Screenshots, editing or deleting a reply, notifications other than the daily emails, emails to guests, and creating tickets automatically. On phones the panel works as a bottom sheet, but drawing with touch hasn't been tested. A later version may add a small separate service that creates GitHub issues from the agent and ticket formats, keeping the token off the Billet app.
+Screenshots, editing or deleting a reply, notifications other than the daily emails, and creating tickets automatically. On phones the panel works as a bottom sheet, but drawing with touch hasn't been tested. A later version may add a small separate service that creates GitHub issues from the agent and ticket formats, keeping the token off the Billet app.
 
 Pins and shapes are placed in document coordinates, so on an element with `position: fixed` they drift when the page scrolls.
 

@@ -6,9 +6,10 @@ All notable changes to this project are documented here. This project adheres to
 
 Added
 
-- A daily update for people who left feedback, optional (README step 9): one email to each signed-in author whose items were replied to, done, reopened or marked won't fix, with a link to each conversation. `createAuthorDigest` builds it and its `job` goes in core's `JOBS`, at 17:30 Europe/London by default. Needs Billet 7.5.0 or later.
+- A daily update for people who left feedback, optional (README step 9): one email to each author whose items were replied to, done, reopened or marked won't fix, with a link to each conversation. `createAuthorDigest` builds it and its `job` goes in core's `JOBS`, at 17:30 Europe/London by default. Needs Billet 7.5.0 or later.
+- Guests can have the daily update too. After they send something, the panel offers a box for an address, which has to be confirmed from that inbox. Turn it on by passing `updates: feedbackUpdates` to `createFeedback`.
 - A "Stop these emails" link in each update, at `/feedback/updates/stop`, and the headers for a mail app's own unsubscribe button. The route comes with `feedback.routes`.
-- An optional migration, `@alexpricedev/billet-feedback/migration-updates`, adds `feedback_told` and `feedback_subscriber`. It changes no existing table.
+- An optional migration, `@alexpricedev/billet-feedback/migration-updates`, adds `feedback_told`, `feedback_address`, `feedback_subscriber` and `feedback_confirmation`. It changes no existing table.
 
 Changed
 

@@ -1567,3 +1567,190 @@ describe("the overlay: threads, Open and Done", () => {
     overlay.destroy();
   });
 });
+
+describe("the overlay: updates by email", () => {
+  const realFetch = globalThis.fetch;
+  type Updates = {
+    address: string | null;
+    pending: string | null;
+    canChange: boolean;
+    signInUrl: string | null;
+  } | null;
+  let updates: Updates;
+  let refuse: string | null;
+  let posted: { url: string; body: Record<string, unknown> }[];
+  let sessions: number;
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    updates = {
+      address: null,
+      pending: null,
+      canChange: true,
+      signInUrl: "/login?next=%2Fpricing",
+    };
+    refuse = null;
+    posted = [];
+    sessions = 0;
+    globalThis.fetch = mock(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.startsWith(PATHS.session)) {
+          sessions++;
+          return Response.json({
+            user: null,
+            csrfToken: "tok",
+            editToken: "e",
+            threadToken: "t",
+            seenToken: "s",
+            updatesToken: "updates-tok",
+            updates,
+            captcha: null,
+          });
+        }
+        if (url.startsWith(PATHS.items) && !init?.method) {
+          return Response.json({ items: [], notes: [], done: [] });
+        }
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        posted.push({ url, body });
+        if (url === PATHS.updates) {
+          if (refuse) {
+            return Response.json(
+              { error: { code: "x", message: refuse } },
+              { status: 429 },
+            );
+          }
+          updates = {
+            address: updates?.address ?? null,
+            pending: body.email,
+            canChange: true,
+            signInUrl: null,
+          };
+          return Response.json({ updates }, { status: 201 });
+        }
+        return Response.json(
+          { item: generalItem({ id: 90 + posted.length }) },
+          { status: 201 },
+        );
+      },
+    ) as unknown as typeof fetch;
+  });
+
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+  });
+
+  const settle = () => Bun.sleep(5);
+
+  const opened = async () => {
+    page("<main><h1>Welcome</h1></main>");
+    const overlay = mountOverlay({ path: "/pricing" });
+    overlay.open();
+    await settle();
+    const text = () => overlay.root.textContent ?? "";
+    const named = (name: string) =>
+      Array.from(overlay.root.querySelectorAll("button")).find(
+        (b) => b.textContent === name,
+      ) as HTMLButtonElement;
+    const fill = (id: string, value: string) => {
+      const el = overlay.root.querySelector(id) as HTMLInputElement;
+      el.value = value;
+      el.dispatchEvent(new Event("input"));
+    };
+    const comment = async () => {
+      fill("#bf-comment", "A thought");
+      fill("#bf-name", "Sam");
+      named("Send").click();
+      await settle();
+    };
+    const giveAddress = async (address: string) => {
+      fill("#bf-updates-email", address);
+      overlay.root
+        .querySelector("form.bf-updates")
+        ?.dispatchEvent(new Event("submit", { cancelable: true }));
+      await settle();
+    };
+    return { overlay, text, named, comment, giveAddress };
+  };
+
+  test("offered after sending, not before; then says to check the inbox", async () => {
+    const { overlay, text, comment, giveAddress } = await opened();
+    expect(text()).not.toContain("Want to know when it’s done?");
+    await comment();
+    expect(text()).toContain("Want to know when it’s done?");
+    expect(
+      overlay.root.querySelector(".bf-updates a")?.getAttribute("href"),
+    ).toBe("/login?next=%2Fpricing");
+
+    await giveAddress(" sam@example.test ");
+    expect(posted.at(-1)).toEqual({
+      url: PATHS.updates,
+      body: { email: "sam@example.test", path: "/pricing" },
+    });
+    expect(text()).toContain("Check your email");
+    expect(text()).toContain("sam@example.test");
+
+    // Confirmed meanwhile, in the inbox: the next comment picks that up.
+    updates = {
+      address: "sam@example.test",
+      pending: null,
+      canChange: true,
+      signInUrl: null,
+    };
+    await comment();
+    expect(sessions).toBe(2);
+    expect(text()).toContain("Updates go to sam@example.test.");
+    overlay.destroy();
+  });
+
+  test("a refused address says why and stays in the box", async () => {
+    const { overlay, text, comment, giveAddress } = await opened();
+    await comment();
+    refuse = "Try again tomorrow.";
+    await giveAddress("sam@example.test");
+    expect(text()).toContain("Try again tomorrow.");
+    expect(
+      (overlay.root.querySelector("#bf-updates-email") as HTMLInputElement)
+        .value,
+    ).toBe("sam@example.test");
+    overlay.destroy();
+  });
+
+  test("no thanks is remembered", async () => {
+    const first = await opened();
+    await first.comment();
+    first.named("No thanks").click();
+    expect(first.text()).not.toContain("Want to know");
+    first.overlay.destroy();
+
+    const second = await opened();
+    await second.comment();
+    expect(second.text()).not.toContain("Want to know");
+    second.overlay.destroy();
+  });
+
+  test("a confirmed address can be changed", async () => {
+    updates = {
+      address: "old@example.test",
+      pending: null,
+      canChange: true,
+      signInUrl: null,
+    };
+    const { overlay, text, named, comment, giveAddress } = await opened();
+    await comment();
+    named("Change").click();
+    expect(text()).toContain("Send updates to");
+    await giveAddress("new@example.test");
+    expect(text()).toContain("new@example.test");
+    overlay.destroy();
+  });
+
+  test("says nothing about emails on a site that doesn't send them", async () => {
+    updates = null;
+    const { overlay, text, comment } = await opened();
+    await comment();
+    expect(text()).toContain("your note was saved");
+    expect(text()).not.toMatch(/Want to know|Updates go to/);
+    overlay.destroy();
+  });
+});

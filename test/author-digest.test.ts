@@ -509,7 +509,7 @@ describe("the stop link", () => {
     expect((await open(url)).status).toBe(404);
     expect((await open(url, "action=stop")).status).toBe(404);
     expect((await open(`${SITE}${PATHS.updatesStop}`)).status).toBe(404);
-    const [row] = await db`SELECT stopped_at FROM feedback_subscriber`;
+    const [row] = await db`SELECT stopped_at FROM feedback_address`;
     expect(row.stopped_at).toBeNull();
   });
 });

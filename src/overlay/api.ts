@@ -12,6 +12,7 @@ import {
   type SessionInfo,
   type Shape,
   type ThreadResponse,
+  type UpdatesState,
 } from "../shared";
 
 export class FeedbackApiError extends Error {
@@ -50,8 +51,8 @@ const readError = async (res: Response): Promise<FeedbackApiError> => {
   }
 };
 
-export const fetchSession = async (): Promise<SessionInfo> => {
-  const res = await fetch(PATHS.session, {
+export const fetchSession = async (path: string): Promise<SessionInfo> => {
+  const res = await fetch(`${PATHS.session}?path=${encodeURIComponent(path)}`, {
     credentials: "same-origin",
     headers: { Accept: "application/json" },
   });
@@ -134,6 +135,26 @@ export const deleteItem = async (
     body: JSON.stringify({ action: "delete", id }),
   });
   if (!res.ok) throw await readError(res);
+};
+
+/** Give an address for the daily update. It has to be confirmed by email. */
+export const postUpdates = async (
+  updatesToken: string,
+  email: string,
+  path: string,
+): Promise<UpdatesState | null> => {
+  const res = await fetch(PATHS.updates, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+      [CSRF_HEADER]: updatesToken,
+    },
+    body: JSON.stringify({ email, path }),
+  });
+  if (!res.ok) throw await readError(res);
+  return ((await res.json()) as { updates: UpdatesState | null }).updates;
 };
 
 /** An item and its whole thread. */

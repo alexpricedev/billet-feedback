@@ -1132,3 +1132,53 @@
   margin: 3px 0 0 auto;
   color: var(--accent-text, #0057c2);
 }
+
+/* Shown after sending: where the updates go, or an offer to email them. */
+.bf-updates {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--radius, 8px);
+  background: var(--surface-subtle, #f6f7f8);
+}
+
+.bf-updates p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.bf-updates-row {
+  display: flex;
+  gap: 8px;
+}
+
+.bf-updates-row .bf-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 40px;
+}
+
+.bf-updates a {
+  color: var(--accent-text, #0057c2);
+}
+
+.bf-updates-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+
+.bf-root .bf-quiet-link {
+  align-self: flex-start;
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  color: var(--text-secondary, #525252);
+  font-size: 13px;
+  text-decoration: underline;
+}
+
+.bf-updates-to .bf-quiet-link {
+  display: inline;
+}

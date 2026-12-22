@@ -61,6 +61,9 @@ export const DIGEST_TO_ENV_VAR = "FEEDBACK_DIGEST_TO";
 // the real judge of an address.
 const LOOKS_LIKE_EMAIL = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
 
+export const looksLikeEmail = (value: string): boolean =>
+  LOOKS_LIKE_EMAIL.test(value);
+
 const splitRecipients = (value: string | undefined): string[] =>
   (value ?? "")
     .split(",")
