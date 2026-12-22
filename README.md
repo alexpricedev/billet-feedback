@@ -1,10 +1,20 @@
 # @alexpricedev/billet-feedback
 
-Page annotation for Billet apps running in **staging**. Reviewers click an element on the live page, pin a comment to it, and draw arrows, boxes and text labels around it. Every item is a conversation: reviewers and the site team reply under it, as with comments in a Google Doc, and reviewers see what's been done since their last visit. The feedback goes into your app's own Postgres. Platform admins work through it in an inbox at `/admin/feedback`, reply, and copy items out as instructions for an AI coding agent or as a GitHub issue body.
+Page annotation for Billet apps running in **staging**. Reviewers comment on the live page, your team replies and marks things done, and a daily email tells each side what's new.
 
 ![The feedback panel open on a Billet page: numbered pins on the page, a "Since your last visit: 1 done, 1 new reply" banner, Open and Done tabs, and three reviewers' comments, one with a new reply from the site team](docs/hero.png)
 
-Nothing leaves the app. There's no third-party script, no second service and no token.
+## Features
+
+- **Comments pinned to the live page.** Click an element, write a comment, and draw arrows, boxes and text labels around it. General notes cover anything that isn't about one spot.
+- **Daily emails, for both sides.** Your team gets one email with the day's new comments and replies. Each signed-in reviewer gets one about their own comments: what's done, who replied, and a link straight to it on the page. A day with nothing new sends nothing, and reviewers can stop theirs from any email. Optional: [team digest](#8-email-a-daily-digest-optional), [reviewer updates](#9-email-people-about-their-own-feedback-optional).
+- **A conversation on every comment.** Reply, mark it done or reopen it, as in a Google Doc. Reviewers see what's changed since their last visit.
+- **An inbox for your team.** Search, filter, reply and resolve at `/admin/feedback`.
+- **Ready for your coding agent.** Copy one comment or a batch as agent instructions, or one as a GitHub issue body.
+- **No accounts needed.** Reviewers can comment as guests with just a name. The emails need a signed-in account.
+- **Your own database.** Feedback lives in your app's Postgres. There's no third-party script, no second service and no token, and the emails go through the email provider your app already uses.
+
+![Two emails in the same design. Left, to a reviewer: "2 of your comments are done", each with the team's reply and a link to the page. Right, to the team: "3 new comments, 3 updates", grouped by page, with a button to open the inbox](docs/emails.png)
 
 > **Staging only.** `FEEDBACK_ENABLED=true` opens a write surface to anyone who can reach the site, signed in or not. Set it on staging hosts and nowhere else. Putting staging behind basic auth is recommended.
 
@@ -25,10 +35,11 @@ Install and wire up @alexpricedev/billet-feedback in this Billet app.
 
 1. Read the package README first:
    https://github.com/alexpricedev/billet-feedback#readme.
-   Follow its "Wire up a Billet app" section, steps 1 to 7. Do step 8,
-   the daily email digest, only if I've asked for it. Adapt the
-   snippets to this repo's file names and signatures where they differ;
-   don't paste blindly.
+   Follow its "Wire up a Billet app" section, steps 1 to 7. Then ask
+   me whether I want the daily emails: step 8 (new feedback, to my
+   team) and step 9 (updates, to the people who left it). Both need
+   Billet 7.5.0 or later. Adapt the snippets to this repo's file names
+   and signatures where they differ; don't paste blindly.
 
 2. Read this repo's CLAUDE.md or AGENTS.md and follow its conventions.
    They override anything generic in the package README.
@@ -622,7 +633,7 @@ The digest (`createDigest`, [step 8](#8-email-a-daily-digest-optional)) takes it
 
 ## Not in v1
 
-Screenshots, editing or deleting a reply, notifications other than the daily digest, and creating tickets automatically. On phones the panel works as a bottom sheet, but drawing with touch hasn't been tested. A later version may add a small separate service that creates GitHub issues from the agent and ticket formats, keeping the token off the Billet app.
+Screenshots, editing or deleting a reply, notifications other than the daily emails, emails to guests, and creating tickets automatically. On phones the panel works as a bottom sheet, but drawing with touch hasn't been tested. A later version may add a small separate service that creates GitHub issues from the agent and ticket formats, keeping the token off the Billet app.
 
 Pins and shapes are placed in document coordinates, so on an element with `position: fixed` they drift when the page scrolls.
 
