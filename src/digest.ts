@@ -1,6 +1,22 @@
 import type { SQL } from "bun";
 import { feedbackDigestRecipients, feedbackEnabled } from "./config";
-import { authorLabel, type FeedbackItem, type ThreadEntry } from "./shared";
+import {
+  button,
+  detail,
+  emailAuthor,
+  emailPage,
+  escapeHtml,
+  type Happened,
+  happenedLine,
+  heading,
+  link,
+  oneLine,
+  preview,
+  REPLIES_SHOWN,
+  said,
+  section,
+} from "./email";
+import type { FeedbackItem, ThreadEntry } from "./shared";
 import { type EntryRow, type Row, toEntry, toItem } from "./store";
 
 // The daily digest: one email to FEEDBACK_DIGEST_TO listing the feedback that
@@ -27,6 +43,8 @@ export interface DigestEmail {
   subject: string;
   html: string;
   text: string;
+  /** Extra headers: the daily update's, for a mail app's unsubscribe button. */
+  headers?: Record<string, string>;
 }
 
 export interface DigestConfig {
@@ -62,11 +80,8 @@ export interface DigestJob {
 export const DEFAULT_DIGEST_SCHEDULE = "0 17 * * *";
 export const DEFAULT_DIGEST_TIME_ZONE = "Europe/London";
 
-/** How much of each comment the email shows. The admin list has the rest. */
-const COMMENT_PREVIEW = 280;
-
 /** How many items the email lists. It counts the rest and links to them. */
-export const DIGEST_MAX_LISTED = 50;
+export const DIGEST_MAX_LISTED = 20;
 
 // Any key works as long as nothing else in the app takes the same one.
 const LOCK_KEY = "billet-feedback:digest";
@@ -86,30 +101,9 @@ export type DigestResult =
       failed: { address: string; error: string }[];
     };
 
-const escapeHtml = (value: string): string =>
-  value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-
-const read = (value: string | (() => string)): string =>
+/** A setting given as a value or as a function read when it's needed. */
+export const readSetting = (value: string | (() => string)): string =>
   typeof value === "function" ? value() : value;
-
-const preview = (comment: string): string => {
-  const flat = comment.replace(/\s+/g, " ").trim();
-  return flat.length > COMMENT_PREVIEW
-    ? `${flat.slice(0, COMMENT_PREVIEW - 1).trimEnd()}…`
-    : flat;
-};
-
-/** Marks a general note, which is filed under the page it was written on. */
-const generalTag = (item: FeedbackItem): string =>
-  item.kind === "general" ? " (general note)" : "";
-
-// Subjects are one line: a newline in one could inject a header.
-const oneLine = (value: string): string => value.replace(/[\r\n]+/g, " ");
 
 const byPath = (items: FeedbackItem[]): [string, FeedbackItem[]][] => {
   const groups = new Map<string, FeedbackItem[]>();
@@ -135,7 +129,7 @@ const itemUrl = (adminUrl: string, id: number): string => {
 
 /** One line for a reply or a status change, without the item. */
 const entryLine = (entry: ThreadEntry): string => {
-  const who = authorLabel(entry.author);
+  const who = emailAuthor(entry.author);
   if (entry.kind === "reply") return `${who} replied: ${preview(entry.body)}`;
   if (entry.status === "open") return `${who} reopened it`;
   if (entry.status === "resolved") return `${who} marked it done`;
@@ -148,6 +142,63 @@ const pathUrl = (adminUrl: string, path: string): string => {
   return url.href;
 };
 
+const generalUrl = (adminUrl: string): string => {
+  const url = new URL(adminUrl);
+  url.searchParams.set("view", "general");
+  return url.href;
+};
+
+const plural = (n: number, one: string, many = `${one}s`): string =>
+  `${n} ${n === 1 ? one : many}`;
+
+/** One heading per page with new pins, then one for the general notes. */
+interface DigestGroup {
+  title: string;
+  url: string;
+  items: FeedbackItem[];
+}
+
+const digestGroups = (
+  items: FeedbackItem[],
+  adminUrl: string,
+): DigestGroup[] => {
+  const groups = byPath(items.filter((item) => item.kind === "pin")).map(
+    ([path, group]) => ({
+      title: path,
+      url: pathUrl(adminUrl, path),
+      items: group,
+    }),
+  );
+  const notes = items.filter((item) => item.kind === "general");
+  return notes.length
+    ? [
+        ...groups,
+        { title: "General notes", url: generalUrl(adminUrl), items: notes },
+      ]
+    : groups;
+};
+
+/** A general note isn't filed under its page, so its line says which it was. */
+const writtenOn = (item: FeedbackItem): string =>
+  item.kind === "general" ? `written on ${item.path}` : "";
+
+/** The label over an update: its last status change, or else a reply. */
+const activityHappened = (
+  entries: ThreadEntry[],
+): { what: Happened; by: string } => {
+  const status = entries.filter((e) => e.kind === "status").at(-1);
+  if (status?.kind !== "status") return { what: "reply", by: "" };
+  return {
+    what:
+      status.status === "open"
+        ? "reopened"
+        : status.status === "resolved"
+          ? "done"
+          : "wont_fix",
+    by: ` by ${emailAuthor(status.author)}`,
+  };
+};
+
 /**
  * The email for a set of new items. Pure. Comments, names and paths came from
  * reviewers, guests included, so the HTML escapes every one of them.
@@ -157,104 +208,109 @@ export const renderDigest = (
   options: { appName: string; adminUrl: string },
   activity: DigestActivity[] = [],
 ): Omit<DigestEmail, "to"> => {
+  const { appName, adminUrl } = options;
   const count = items.length;
-  const noun = count === 1 ? "feedback item" : "feedback items";
   const updates = activity.reduce((n, a) => n + a.entries.length, 0);
-  const updatesNoun = updates === 1 ? "update" : "updates";
+  const newText = count ? plural(count, "new comment") : "";
+  const updatesText = updates ? plural(updates, "update") : "";
   const subject = oneLine(
-    count && updates
-      ? `${count} new ${noun} and ${updates} ${updatesNoun} on ${options.appName}`
-      : count
-        ? `${count} new ${noun} on ${options.appName}`
-        : `${updates} ${updatesNoun} to feedback on ${options.appName}`,
+    `${[newText, updatesText].filter(Boolean).join(" and ")} on ${appName}`,
   );
-  const pageCount = new Set(items.map((item) => item.path)).size;
-  const pages = pageCount === 1 ? "1 page" : `${pageCount} pages`;
-  const intro = [
-    count ? `${count} new ${noun} on ${pages} since the last digest.` : "",
-    updates ? `${updates} ${updatesNoun} from reviewers on earlier items.` : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
+  const title = [newText, updatesText].filter(Boolean).join(", ");
+  const sub = `New on ${appName} since the last email.`;
   // A long backlog lists the oldest and counts the rest, so the email stays
   // well under any provider's size limit.
-  const groups = byPath(items.slice(0, DIGEST_MAX_LISTED));
+  const groups = digestGroups(items.slice(0, DIGEST_MAX_LISTED), adminUrl);
   const more = count - Math.min(count, DIGEST_MAX_LISTED);
-  const moreLine = more > 0 ? `…and ${more} more in the admin list.` : "";
+  const moreLine = more > 0 ? `…and ${more} more in the inbox.` : "";
   const shownActivity = activity.slice(0, DIGEST_MAX_LISTED);
   const moreActivity = activity.length - shownActivity.length;
   const moreActivityLine =
     moreActivity > 0
-      ? `…and updates on ${moreActivity} more in the admin list.`
+      ? `…and updates on ${moreActivity} more in the inbox.`
       : "";
-  const heading = (a: DigestActivity) =>
-    `#${a.item.id} on ${a.item.path}${generalTag(a.item)}: ${preview(a.item.comment)}`;
+  const why = `You’re getting this because you’re on the team for ${appName}. We send one email a day at most, and only when there’s something new.`;
 
   const text = [
-    intro,
+    title,
+    sub,
     "",
-    ...groups.flatMap(([path, group]) => [
-      `${path} (${group.length})`,
-      ...group.map(
+    ...groups.flatMap((group) => [
+      `${group.title} (${group.items.length})`,
+      ...group.items.map(
         (item) =>
-          `  #${item.id} ${authorLabel(item.author)}${generalTag(item)}: ${preview(item.comment)}`,
+          `  #${item.id} ${emailAuthor(item.author)}${writtenOn(item) ? `, ${writtenOn(item)}` : ""}: ${preview(item.comment)}`,
       ),
-      `  ${pathUrl(options.adminUrl, path)}`,
+      `  ${group.url}`,
       "",
     ]),
     ...(moreLine ? [moreLine, ""] : []),
     ...(shownActivity.length
       ? [
-          "Replies and reopened",
+          "Updates on earlier comments",
           "",
           ...shownActivity.flatMap((a) => [
-            heading(a),
+            `#${a.item.id} on ${a.item.path}: ${preview(a.item.comment)}`,
             ...a.entries.map((entry) => `  ${entryLine(entry)}`),
-            `  ${itemUrl(options.adminUrl, a.item.id)}`,
+            `  ${itemUrl(adminUrl, a.item.id)}`,
             "",
           ]),
           ...(moreActivityLine ? [moreActivityLine, ""] : []),
         ]
       : []),
-    `All feedback: ${options.adminUrl}`,
+    `Open the inbox: ${adminUrl}`,
+    "",
+    why,
   ].join("\n");
 
-  const activityHtml = shownActivity.length
-    ? `<h2 style="margin:32px 0 8px;font-size:16px">Replies and reopened</h2>
-${shownActivity
-  .map(
-    (
-      a,
-    ) => `<h3 style="margin:16px 0 4px;font-size:14px"><a href="${escapeHtml(itemUrl(options.adminUrl, a.item.id))}">${escapeHtml(heading(a))}</a></h3>
-<ul style="margin:0;padding-left:20px">
-${a.entries.map((entry) => `<li style="margin-bottom:4px">${escapeHtml(entryLine(entry))}</li>`).join("\n")}
-</ul>`,
+  const groupHtml = (group: DigestGroup) =>
+    section(
+      `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td style="font-size:16px">${link(group.url, group.title, "ink", "font-weight:700;")}</td><td align="right">${detail(`${group.items.length} new`)}</td></tr></table>
+${group.items
+  .map((item) =>
+    said(item.author, item.comment, {
+      boxed: false,
+      metaHtml: `${link(itemUrl(adminUrl, item.id), `#${item.id}`, "muted", "")}${writtenOn(item) ? ` ${detail(writtenOn(item))}` : ""}`,
+    }),
   )
-  .join("\n")}
-${moreActivityLine ? `<p>${escapeHtml(moreActivityLine)}</p>\n` : ""}`
-    : "";
+  .join("\n")}`,
+    );
+  const activityHtml = (a: DigestActivity) => {
+    const { what, by } = activityHappened(a.entries);
+    return `<div style="margin-top:20px">${happenedLine(what, `#${a.item.id} on ${a.item.path}${by}`)}
+<p style="margin:6px 0 0">${link(itemUrl(adminUrl, a.item.id), preview(a.item.comment), "ink")}</p>
+${a.entries
+  .flatMap((e) => (e.kind === "reply" ? [said(e.author, e.body)] : []))
+  .slice(-REPLIES_SHOWN)
+  .join("")}</div>`;
+  };
+  const line = (value: string) =>
+    value ? `<p style="margin:20px 0 0">${detail(value)}</p>` : "";
 
-  const html = `<!doctype html>
-<html><body style="font-family:system-ui,-apple-system,sans-serif;color:#1a1a1a;line-height:1.5;max-width:640px">
-<p>${escapeHtml(intro)}</p>
-${groups
-  .map(
-    ([
-      path,
-      group,
-    ]) => `<h3 style="margin:24px 0 8px;font-size:15px"><a href="${escapeHtml(pathUrl(options.adminUrl, path))}">${escapeHtml(path)}</a> <span style="color:#666;font-weight:normal">(${group.length})</span></h3>
-<ul style="margin:0;padding-left:20px">
-${group
-  .map(
-    (item) =>
-      `<li style="margin-bottom:8px"><strong>#${item.id} ${escapeHtml(authorLabel(item.author))}</strong>${escapeHtml(generalTag(item))}<br>${escapeHtml(preview(item.comment))}</li>`,
-  )
-  .join("\n")}
-</ul>`,
-  )
-  .join("\n")}
-${moreLine ? `<p style="margin-top:24px">${escapeHtml(moreLine)}</p>\n` : ""}${activityHtml}<p style="margin-top:24px"><a href="${escapeHtml(options.adminUrl)}">Open all feedback</a></p>
-</body></html>`;
+  const [first] = items;
+  const html = emailPage({
+    appName,
+    subject,
+    preheader: first
+      ? `${emailAuthor(first.author)}: ${first.comment}`
+      : activity[0]?.entries[0]
+        ? entryLine(activity[0].entries[0])
+        : sub,
+    html: `${heading(title, sub)}
+${button(adminUrl, "Open the inbox")}
+${groups.map(groupHtml).join("\n")}
+${line(moreLine)}
+${
+  shownActivity.length
+    ? section(
+        `<strong style="font-size:16px">Updates on earlier comments</strong>
+${shownActivity.map(activityHtml).join("\n")}
+${line(moreActivityLine)}`,
+      )
+    : ""
+}`,
+    footerHtml: escapeHtml(why),
+  });
 
   return { subject, html, text };
 };
@@ -369,8 +425,8 @@ export const createDigest = (config: DigestConfig) => {
       const email = renderDigest(
         items,
         {
-          appName: read(config.appName),
-          adminUrl: read(config.adminUrl),
+          appName: readSetting(config.appName),
+          adminUrl: readSetting(config.adminUrl),
         },
         activity,
       );

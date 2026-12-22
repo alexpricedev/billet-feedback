@@ -3,6 +3,7 @@ import { down, up } from "../src/migration";
 import { up as upDigest } from "../src/migration-digest";
 import { up as upGeneral } from "../src/migration-general";
 import { down as downThreads, up as upThreads } from "../src/migration-threads";
+import { down as downUpdates, up as upUpdates } from "../src/migration-updates";
 
 // resetSchema drops and recreates the table, so the tests refuse to run against
 // anything but a throwaway database. Put the URL in .env.test.
@@ -53,14 +54,16 @@ export const guarded = new Proxy(db, {
 }) as SQL;
 
 export const resetSchema = async (): Promise<void> => {
+  await downUpdates(db);
   await downThreads(db);
   await down(db);
   await up(db);
   await upDigest(db);
   await upGeneral(db);
   await upThreads(db);
+  await upUpdates(db);
 };
 
 export const truncate = async (): Promise<void> => {
-  await db`TRUNCATE feedback_item, feedback_entry, feedback_seen RESTART IDENTITY`;
+  await db`TRUNCATE feedback_item, feedback_entry, feedback_seen, feedback_told, feedback_subscriber RESTART IDENTITY`;
 };

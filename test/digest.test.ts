@@ -10,6 +10,7 @@ import { down, up } from "../src/migration";
 import { up as upDigest } from "../src/migration-digest";
 import { up as upGeneral } from "../src/migration-general";
 import { down as downThreads, up as upThreads } from "../src/migration-threads";
+import { down as downUpdates } from "../src/migration-updates";
 import { addToThread, insertItem, setStatus } from "../src/store";
 import { generalItem, item, newFeedback } from "./fixtures";
 import { guarded, resetSchema, truncate } from "./helpers";
@@ -50,46 +51,47 @@ describe("renderDigest", () => {
       ],
       options,
     );
-    expect(email.subject).toBe("3 new feedback items on Acme");
+    expect(email.subject).toBe("3 new comments on Acme");
     expect(email.text).toStartWith(
-      "3 new feedback items on 2 pages since the last digest.",
+      "3 new comments\nNew on Acme since the last email.",
     );
     // Pages sorted by path, items within a page by the order given.
     expect(email.text.indexOf("/ (1)")).toBeLessThan(
       email.text.indexOf("/pricing (2)"),
     );
-    expect(email.text).toContain("#3 Sam (not signed in): Too big");
+    expect(email.text).toContain("#3 Sam (guest): Too big");
     expect(email.text).toContain(`${ADMIN_URL}?path=%2Fpricing`);
     expect(email.html).toContain(`href="${ADMIN_URL}?path=%2Fpricing"`);
   });
 
-  test("files a general note under the page it was written on, marked as one", () => {
+  test("puts general notes in a group of their own, saying where each was written", () => {
     const email = renderDigest(
       [generalItem({ id: 7, path: "/about", comment: "Add an FAQ" })],
       options,
     );
-    expect(email.text).toContain("/about (1)");
+    expect(email.text).toContain("General notes (1)");
     expect(email.text).toContain(
-      "#7 Sam (not signed in) (general note): Add an FAQ",
+      "#7 Sam (guest), written on /about: Add an FAQ",
     );
-    expect(email.html).toContain("(general note)");
+    expect(email.html).toContain(`href="${ADMIN_URL}?view=general"`);
+    expect(email.html).toContain("written on /about");
   });
 
-  test("lists at most 50 items and counts the rest", () => {
+  test("lists at most 20 items and counts the rest", () => {
     const many = Array.from({ length: 60 }, (_, i) =>
       item({ id: i + 1, comment: `Comment ${i + 1}` }),
     );
     const email = renderDigest(many, options);
-    expect(email.subject).toBe("60 new feedback items on Acme");
-    expect(email.text).toContain("#50 ");
-    expect(email.text).not.toContain("#51 ");
-    expect(email.text).toContain("…and 10 more in the admin list.");
-    expect(email.html).toContain("…and 10 more in the admin list.");
+    expect(email.subject).toBe("60 new comments on Acme");
+    expect(email.text).toContain("#20 ");
+    expect(email.text).not.toContain("#21 ");
+    expect(email.text).toContain("…and 40 more in the inbox.");
+    expect(email.html).toContain("…and 40 more in the inbox.");
   });
 
-  test("says item, not items, for one", () => {
+  test("says comment, not comments, for one", () => {
     expect(renderDigest([item()], options).subject).toBe(
-      "1 new feedback item on Acme",
+      "1 new comment on Acme",
     );
   });
 
@@ -211,7 +213,7 @@ describe("digest runs", () => {
     appName = "Acme";
     await add("Hello");
     await digest.run();
-    expect(sent[0]?.subject).toBe("1 new feedback item on Acme");
+    expect(sent[0]?.subject).toBe("1 new comment on Acme");
   });
 
   test("offers a JOBS entry: 17:00 UK time unless told otherwise, never at boot", () => {
@@ -337,11 +339,11 @@ describe("digest: replies and reopened", () => {
       updates: 3,
     });
     const email = sent[0];
-    expect(email?.subject).toBe("3 updates to feedback on Acme");
-    expect(email?.text).toContain("Replies and reopened");
+    expect(email?.subject).toBe("3 updates on Acme");
+    expect(email?.text).toContain("Updates on earlier comments");
     expect(email?.text).toContain("#1 on /pricing: Heading wraps");
-    expect(email?.text).toContain("Sam (not signed in) replied: Any news?");
-    expect(email?.text).toContain("Sam (not signed in) reopened it");
+    expect(email?.text).toContain("Sam (guest) replied: Any news?");
+    expect(email?.text).toContain("Sam (guest) reopened it");
     expect(email?.text).toContain(`${ADMIN_URL}?id=2`);
     // The team's own change isn't news to the team.
     expect(email?.text).not.toContain("marked it done");
@@ -364,8 +366,8 @@ describe("digest: replies and reopened", () => {
     await addToThread(guarded, 2, sam, { body: "And another thing" });
 
     expect(await digest.run()).toMatchObject({ items: 1, updates: 0 });
-    expect(sent[0]?.subject).toBe("1 new feedback item on Acme");
-    expect(sent[0]?.text).not.toContain("Replies and reopened");
+    expect(sent[0]?.subject).toBe("1 new comment on Acme");
+    expect(sent[0]?.text).not.toContain("Updates on earlier comments");
   });
 
   test("new items and updates together", async () => {
@@ -376,8 +378,8 @@ describe("digest: replies and reopened", () => {
     await addToThread(guarded, 1, sam, { status: "resolved" });
     await add("New");
     await digest.run();
-    expect(sent[0]?.subject).toBe("1 new feedback item and 1 update on Acme");
-    expect(sent[0]?.text).toContain("Sam (not signed in) marked it done");
+    expect(sent[0]?.subject).toBe("1 new comment and 1 update on Acme");
+    expect(sent[0]?.text).toContain("Sam (guest) marked it done");
   });
 });
 
@@ -396,6 +398,7 @@ describe("digest migration", () => {
 
     const before = connect();
     try {
+      await downUpdates(before);
       await downThreads(before);
       await down(before);
       await up(before);

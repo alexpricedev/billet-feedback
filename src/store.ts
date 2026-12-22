@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { CryptoHasher, type SQL } from "bun";
 import type {
   EntryAuthor,
@@ -643,4 +644,50 @@ export const entriesFor = async (
     found.set(id, list);
   }
   return found;
+};
+
+// --- The daily update's emails -----------------------------------------------
+
+/**
+ * The person's row for the daily update, made on first use: the token for
+ * their stop link, and whether they've used it.
+ */
+export const subscriberFor = async (
+  db: SQL,
+  viewer: string,
+): Promise<{ token: string; stopped: boolean }> => {
+  const token = randomBytes(32).toString("hex");
+  const [row] = (await db`
+    INSERT INTO feedback_subscriber (viewer, token) VALUES (${viewer}, ${token})
+    ON CONFLICT (viewer) DO UPDATE SET viewer = EXCLUDED.viewer
+    RETURNING token, stopped_at
+  `) as { token: string; stopped_at: Date | null }[];
+  return { token: row?.token ?? token, stopped: !!row?.stopped_at };
+};
+
+/** Whether the person with this stop link has stopped. Null for a bad token. */
+export const updatesStopped = async (
+  db: SQL,
+  token: string,
+): Promise<boolean | null> => {
+  const [row] = (await db`
+    SELECT stopped_at FROM feedback_subscriber WHERE token = ${token}
+  `) as { stopped_at: Date | null }[];
+  return row ? row.stopped_at !== null : null;
+};
+
+/** Stop or restart one person's emails. False for a bad token. */
+export const setUpdatesStopped = async (
+  db: SQL,
+  token: string,
+  stopped: boolean,
+): Promise<boolean> => {
+  const rows = (await db`
+    UPDATE feedback_subscriber
+    SET stopped_at = CASE WHEN ${stopped}::boolean
+      THEN COALESCE(stopped_at, now()) END
+    WHERE token = ${token}
+    RETURNING viewer
+  `) as { viewer: string }[];
+  return rows.length > 0;
 };

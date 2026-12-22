@@ -12,6 +12,8 @@ export const PATHS = {
   thread: "/feedback/api/thread",
   /** POST when the panel closes: everything up to now has been seen. */
   seen: "/feedback/api/seen",
+  /** The "Stop these emails" link in the daily update. */
+  updatesStop: "/feedback/updates/stop",
   admin: "/admin/feedback",
   adminStatus: "/admin/feedback/status",
   /** A reply from the admin, a status change, or both. */

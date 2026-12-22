@@ -31,6 +31,11 @@
       "import": "./src/migration-threads.ts",
       "default": "./src/migration-threads.ts"
     },
+    "./migration-updates": {
+      "types": "./src/migration-updates.ts",
+      "import": "./src/migration-updates.ts",
+      "default": "./src/migration-updates.ts"
+    },
     "./config": {
       "types": "./src/config.ts",
       "import": "./src/config.ts",
