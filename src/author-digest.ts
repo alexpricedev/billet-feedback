@@ -29,6 +29,7 @@ import {
   type FeedbackStatus,
   itemLink,
   PATHS,
+  pageName,
   type ReplyEntry,
   type ThreadEntry,
 } from "./shared";
@@ -139,7 +140,7 @@ export const authorUpdate = (
 };
 
 const where = (item: FeedbackItem): string =>
-  item.kind === "general" ? "general note" : `on ${item.path}`;
+  item.kind === "general" ? "general note" : `on ${pageName(item.path)}`;
 
 /** The first name, when the label is a name and not an email address. */
 const firstName = (name: string): string | null =>

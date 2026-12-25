@@ -8,6 +8,8 @@ import {
   initialsOf,
   itemLink,
   PATHS,
+  pageName,
+  pageTitle,
   STATUS_LABELS,
   type ThreadEntry,
 } from "./shared";
@@ -88,14 +90,15 @@ export const inboxUrl = (
 
 /** Where an item is: its page, or that it's a general note. */
 const where = (item: FeedbackItem): string =>
-  item.kind === "general" ? "General" : item.path;
+  item.kind === "general" ? "General" : pageTitle(item.path);
 
 /** Who the item is waiting on, or what last happened to it. */
 export const waitingLine = (item: FeedbackItem): string => {
   const last = item.thread?.last;
   const author = item.author.name;
   if (!last) {
-    if (item.kind === "general") return `${author} · from ${item.path}`;
+    if (item.kind === "general")
+      return `${author} · from ${pageName(item.path)}`;
     const shapes = item.shapes.length;
     return shapes
       ? `${author} · pin · ${shapes} drawing${shapes === 1 ? "" : "s"}`
@@ -175,9 +178,9 @@ const Filters = (props: AdminPageProps): JSX.Element => (
         <a
           href={inboxUrl({ ...props, path: null })}
           className="bf-chip bf-chip-on"
-          aria-label={`Showing ${props.path} only. Show every page.`}
+          aria-label={`Showing ${pageName(props.path)} only. Show every page.`}
         >
-          {props.path} ×
+          {pageTitle(props.path)} ×
         </a>
       )}
     </nav>
@@ -332,7 +335,11 @@ const Opened = (props: {
         <div>
           <p className="bf-meta">
             <a href={item.path}>
-              <code>{item.path}</code>
+              {item.path === "/" ? (
+                pageTitle(item.path)
+              ) : (
+                <code>{item.path}</code>
+              )}
             </a>{" "}
             ·{" "}
             {item.kind === "general"

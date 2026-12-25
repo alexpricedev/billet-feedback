@@ -17,6 +17,8 @@ import {
   type NewFeedback,
   type PinItem,
   POSITION_META,
+  pageName,
+  pageTitle,
   type Rect,
   type SessionInfo,
   type Shape,
@@ -948,7 +950,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
     entryRow(
       note,
       h("span", { class: "bf-num bf-num-note", "aria-hidden": "true" }),
-      ` · from ${note.path}`,
+      ` · from ${pageName(note.path)}`,
       canEdit(note) ? ownActions(note.id, () => startEditNote(note)) : null,
     );
 
@@ -1113,7 +1115,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
         "span",
         { class: "bf-group-name" },
         chevron(isOpen),
-        key === GENERAL_GROUP ? label : h("code", {}, label),
+        label === key ? h("code", {}, label) : label,
       ),
       h(
         "span",
@@ -1126,7 +1128,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
     if (!isOpen) return [toggle];
     const full = groupsFull.has(key) || items.length <= GROUP_PREVIEW + 1;
     const shown = full ? items : items.slice(0, GROUP_PREVIEW);
-    const elsewhere = key === GENERAL_GROUP ? null : label;
+    const elsewhere = key === GENERAL_GROUP ? null : pageName(key);
     return [
       toggle,
       h(
@@ -1137,7 +1139,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
       full
         ? null
         : button(
-            `+ ${items.length - shown.length} more on ${label}`,
+            `+ ${items.length - shown.length} more on ${elsewhere ?? label}`,
             () => {
               groupsFull.add(key);
               render();
@@ -1180,7 +1182,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
       }
     }
     const others = [...pages].flatMap(([page, items]) =>
-      doneGroup(page, page, items),
+      doneGroup(page, pageTitle(page), items),
     );
     if (general.length) {
       others.push(...doneGroup(GENERAL_GROUP, "General notes", general));
@@ -1557,7 +1559,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
         ? "General note"
         : pin && item.status === "open"
           ? `#${pin.number} on this page`
-          : `On ${item.path}`;
+          : `On ${pageName(item.path)}`;
     const head = header(title);
     head.prepend(button("Back", requestCancel, "bf-small"));
     head.querySelector("h2")?.after(statusBadge(item));
@@ -1582,7 +1584,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
         item.mine,
         item.createdAt,
         item.comment,
-        item.kind === "general" ? ` · from ${item.path}` : "",
+        item.kind === "general" ? ` · from ${pageName(item.path)}` : "",
       ),
       ...entries.map((entry) =>
         entry.kind === "reply"

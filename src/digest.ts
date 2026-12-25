@@ -17,7 +17,12 @@ import {
   said,
   section,
 } from "./email";
-import type { FeedbackItem, ThreadEntry } from "./shared";
+import {
+  type FeedbackItem,
+  pageName,
+  pageTitle,
+  type ThreadEntry,
+} from "./shared";
 import { type EntryRow, type Row, toEntry, toItem } from "./store";
 
 // The daily digest: one email to FEEDBACK_DIGEST_TO listing the feedback that
@@ -165,7 +170,7 @@ const digestGroups = (
 ): DigestGroup[] => {
   const groups = byPath(items.filter((item) => item.kind === "pin")).map(
     ([path, group]) => ({
-      title: path,
+      title: pageTitle(path),
       url: pathUrl(adminUrl, path),
       items: group,
     }),
@@ -181,7 +186,7 @@ const digestGroups = (
 
 /** A general note isn't filed under its page, so its line says which it was. */
 const writtenOn = (item: FeedbackItem): string =>
-  item.kind === "general" ? `written on ${item.path}` : "";
+  item.kind === "general" ? `written on ${pageName(item.path)}` : "";
 
 /** The label over an update: its last status change, or else a reply. */
 const activityHappened = (
@@ -261,7 +266,7 @@ const renderListed = (
           "Updates on earlier comments",
           "",
           ...shownActivity.flatMap((a) => [
-            `#${a.item.id} on ${a.item.path}: ${preview(a.item.comment)}`,
+            `#${a.item.id} on ${pageName(a.item.path)}: ${preview(a.item.comment)}`,
             ...a.entries.map((entry) => `  ${entryLine(entry)}`),
             `  ${itemUrl(adminUrl, a.item.id)}`,
             "",
@@ -291,7 +296,7 @@ ${group.items
     const { shown, earlier } = latestReplies(
       a.entries.filter((e) => e.kind === "reply"),
     );
-    return `<div style="margin-top:20px">${happenedLine(what, `#${a.item.id} on ${a.item.path}${by}`)}
+    return `<div style="margin-top:20px">${happenedLine(what, `#${a.item.id} on ${pageName(a.item.path)}${by}`)}
 <p style="margin:6px 0 0">${link(itemUrl(adminUrl, a.item.id), preview(a.item.comment), "ink")}</p>
 ${earlier ? `<p style="margin:12px 0 0">${detail(earlier)}</p>` : ""}
 ${shown.map((e) => said(e.author, e.body)).join("")}</div>`;
