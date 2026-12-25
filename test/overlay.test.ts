@@ -1703,6 +1703,28 @@ describe("the overlay: updates by email", () => {
     overlay.destroy();
   });
 
+  test("a guest's name is remembered once something is sent with it", async () => {
+    const nameIn = (overlay: { root: ParentNode }) =>
+      (overlay.root.querySelector("#bf-name") as HTMLInputElement).value;
+    const first = await opened();
+    expect(nameIn(first.overlay)).toBe("");
+    const box = first.overlay.root.querySelector(
+      "#bf-name",
+    ) as HTMLInputElement;
+    box.value = "Typed, never sent";
+    box.dispatchEvent(new Event("input"));
+    first.overlay.destroy();
+
+    const second = await opened();
+    expect(nameIn(second.overlay)).toBe("");
+    await second.comment();
+    second.overlay.destroy();
+
+    const third = await opened();
+    expect(nameIn(third.overlay)).toBe("Sam");
+    third.overlay.destroy();
+  });
+
   test("a refused address says why and stays in the box", async () => {
     const { overlay, text, comment, giveAddress } = await opened();
     await comment();
