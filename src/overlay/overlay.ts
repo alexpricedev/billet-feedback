@@ -114,6 +114,28 @@ const updatesDeclined = (): boolean => {
   }
 };
 
+// So is a guest's name, once something has been sent with it, to save typing
+// it again on the next visit. It only fills the box in: it proves nothing.
+const NAME_KEY = "billet-feedback:guest-name";
+
+const rememberedName = (): string => {
+  try {
+    const name = window.localStorage.getItem(NAME_KEY) ?? "";
+    return name.slice(0, LIMITS.guestName);
+  } catch {
+    return "";
+  }
+};
+
+const rememberName = (name: string | undefined): void => {
+  if (!name) return;
+  try {
+    window.localStorage.setItem(NAME_KEY, name);
+  } catch {
+    // Storage is off or full: they type it again next time, and that's all.
+  }
+};
+
 export const mountOverlay = (options: OverlayOptions = {}) => {
   const path = (): string => options.path ?? window.location.pathname;
 
@@ -192,7 +214,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
   let updatesEmail = "";
   let updatesError = "";
   let updatesBusy = false;
-  let guestName = "";
+  let guestName = rememberedName();
   // Focus the comment box once, when composing starts, not on every render.
   let focusComment = false;
   // Where a text label is being typed, in document coordinates.
@@ -2278,6 +2300,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
           throw err;
         }
       }
+      rememberName(base.guestName);
       if (!session.user && (session.captcha || session.updates?.pending)) {
         // Each challenge is single-use; fetch a fresh one for the next post.
         // And they may have confirmed their address since.
@@ -2460,12 +2483,13 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
     busy = true;
     confirmingDone = false;
     render();
+    const name = session.user ? undefined : guestName.trim();
     const send = async (challenge: CaptchaChallenge | null) =>
       postThread(session?.threadToken ?? "", {
         itemId: item.id,
         body: text || undefined,
         status: change.status,
-        guestName: session?.user ? undefined : guestName.trim(),
+        guestName: name,
         captcha: await solveIfNeeded(challenge),
       });
     try {
@@ -2481,6 +2505,7 @@ export const mountOverlay = (options: OverlayOptions = {}) => {
           throw err;
         }
       }
+      rememberName(name);
       if (!session.user && session.captcha) {
         session = await fetchSession(path()).catch(() => session);
       }

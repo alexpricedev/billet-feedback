@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.4.1]
+
+Fixed
+
+- A guest coming back, for example from the link in an email, no longer has to type their name again. The panel fills it in from the last time they sent something in that browser, and they can change it.
+
 ## [0.4.0]
 
 Added
