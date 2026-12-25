@@ -238,6 +238,14 @@ export interface ThreadSummary {
 export const itemLink = (path: string, id: number): string =>
   `${path}#feedback-${id}`;
 
+/** A page as people read it in a sentence. A bare "/" says little. */
+export const pageName = (path: string): string =>
+  path === "/" ? "the home page" : path;
+
+/** The same as a heading, or a label on its own. */
+export const pageTitle = (path: string): string =>
+  path === "/" ? "Home page" : path;
+
 /** The item id in a `#feedback-42` hash, or null. */
 export const itemFromHash = (hash: string): number | null => {
   const match = /^#feedback-(\d{1,15})$/.exec(hash);

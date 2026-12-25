@@ -124,7 +124,7 @@ describe("renderAuthorDigest", () => {
         {
           item: item({
             id: 5,
-            path: "/contact",
+            path: "/",
             comment: "Add a phone number",
           }),
           what: "reply",
@@ -149,6 +149,7 @@ describe("renderAuthorDigest", () => {
       email.text.indexOf("Add a phone number"),
     );
     expect(email.text).toContain("Done, general note");
+    expect(email.text).toContain("New reply, on the home page");
     expect(email.html).toContain(`href="${SITE}/about#feedback-9"`);
     expect(email.html).toContain(">Reply to Rae<");
     expect(email.html).toContain("Stop these emails");

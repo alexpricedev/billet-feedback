@@ -57,7 +57,7 @@ describe("renderDigest", () => {
       "3 new comments\nNew on Acme since the last email.",
     );
     // Pages sorted by path, items within a page by the order given.
-    expect(email.text.indexOf("/ (1)")).toBeLessThan(
+    expect(email.text.indexOf("Home page (1)")).toBeLessThan(
       email.text.indexOf("/pricing (2)"),
     );
     expect(email.text).toContain("#3 Sam (guest): Too big");

@@ -2,18 +2,19 @@
 
 All notable changes to this project are documented here. This project adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.4.0]
 
 Added
 
 - A daily update for people who left feedback, optional (README step 9): one email to each author whose items were replied to, done, reopened or marked won't fix, with a link to each conversation. `createAuthorDigest` builds it and its `job` goes in core's `JOBS`, at 17:30 Europe/London by default. Needs Billet 7.5.0 or later.
 - Guests can have the daily update too. After they send something, the panel offers a box for an address, which has to be confirmed from that inbox. Turn it on by passing `updates: feedbackUpdates` to `createFeedback`.
-- A "Stop these emails" link in each update, at `/feedback/updates/stop`, and the headers for a mail app's own unsubscribe button. The route comes with `feedback.routes`.
+- A "Stop these emails" link in each update, at `/feedback/updates/stop`, and the headers for a mail app's own unsubscribe button. It and the other two new routes come with `feedback.routes`; an app that mounts routes one by one adds all three (README step 9).
 - An optional migration, `@alexpricedev/billet-feedback/migration-updates`, adds `feedback_told`, `feedback_address`, `feedback_subscriber` and `feedback_confirmation`. It changes no existing table.
 
 Changed
 
 - The team digest has a new design, shared with the daily update, with dark mode. General notes are in a group of their own, and the subject says "3 new comments and 2 updates".
+- The home page is called "Home page" in the emails, the panel and the inbox, not "/". Text copied for an agent or a GitHub ticket keeps the path.
 - The team digest lists up to 20 items and 20 updates, down from 50 (`DIGEST_MAX_LISTED`), and the last 3 replies on each. It lists fewer when they're long: Gmail cuts off a longer email.
 
 Fixed
