@@ -1,0 +1,157 @@
+/* The sample site's own look, and the few Billet button and field styles the
+   feedback inbox expects its app to have. */
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: #fff;
+  color: #1f2a24;
+  font:
+    16px / 1.5 system-ui,
+    -apple-system,
+    sans-serif;
+}
+a {
+  color: inherit;
+}
+.site-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 18px 32px;
+  border-bottom: 1px solid #e3e8e4;
+}
+.site-head a {
+  text-decoration: none;
+}
+.site-name {
+  font:
+    600 20px Georgia,
+    serif;
+}
+.site-head nav {
+  display: flex;
+  gap: 20px;
+}
+main {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 64px 32px;
+}
+main.admin {
+  padding: 32px;
+}
+main.admin h1 {
+  margin: 0 0 20px;
+  font:
+    600 26px / 1.2 system-ui,
+    sans-serif;
+}
+h1 {
+  width: fit-content;
+  max-width: 14ch;
+  margin: 0;
+  font:
+    500 56px / 1.05 Georgia,
+    serif;
+}
+.lede {
+  max-width: 40ch;
+  margin: 20px 0 28px;
+  color: #56635b;
+  font-size: 18px;
+}
+.book {
+  display: inline-block;
+  padding: 12px 22px;
+  border-radius: 6px;
+  background: #24523b;
+  color: #fff;
+  text-decoration: none;
+}
+.hours {
+  margin: 20px 0 0;
+}
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 28px;
+  margin-top: 56px;
+}
+.cards article {
+  padding-top: 16px;
+  border-top: 2px solid #24523b;
+}
+.cards h2 {
+  margin: 0;
+  font:
+    500 21px Georgia,
+    serif;
+}
+.cards p {
+  margin: 6px 0 0;
+  color: #56635b;
+}
+.later h1 {
+  margin: 4px 0 12px;
+}
+.later p {
+  margin: 0;
+  color: #56635b;
+}
+.sr-only,
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.badge {
+  align-self: flex-start;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: #e8eef9;
+  color: #1d4ed8;
+  font-size: 13px;
+  font-weight: 600;
+}
+.btn {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+  min-height: 34px;
+  padding: 0 14px;
+  border: 1px solid #cfd6d1;
+  border-radius: 6px;
+  background: #fff;
+  color: inherit;
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+textarea,
+input[type="search"],
+input[type="text"] {
+  padding: 8px 10px;
+  border: 1px solid #cfd6d1;
+  border-radius: 6px;
+  font: inherit;
+}
+@media (max-width: 600px) {
+  main {
+    padding: 36px 20px;
+  }
+  main.admin {
+    padding: 20px 12px;
+  }
+  h1 {
+    font-size: 40px;
+  }
+}
+
+[hidden] {
+  display: none !important;
+}

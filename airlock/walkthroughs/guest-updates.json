@@ -1,0 +1,67 @@
+{
+  "title": "Hear when it's done, without an account",
+  "people": [
+    {
+      "user": "guest",
+      "name": "Visitor",
+      "about": "Looking at the new site on staging, with no account",
+      "steps": [
+        {
+          "name": "Opens the site",
+          "open": "/",
+          "says": "It's a made-up bakery, with the feedback button in the corner."
+        },
+        {
+          "name": "Presses Feedback",
+          "press": ".bf-toggle",
+          "says": "Anyone looking at the staging site can leave a comment, signed in or not."
+        },
+        {
+          "name": "Sends a comment",
+          "press": ".bf-send-row .bf-primary",
+          "fill": {
+            "bf-comment": "Can the opening hours go on the home page?",
+            "bf-name": "Priya"
+          },
+          "says": "Once it's sent, the panel asks if they want to know when it's done."
+        },
+        {
+          "name": "Gives an email address",
+          "press": ".bf-updates button[type=submit]",
+          "fill": { "bf-updates-email": "priya@client.invalid" },
+          "says": "No updates go to it until they've confirmed it's theirs."
+        },
+        {
+          "name": "Opens the email",
+          "readEmail": "priya@client.invalid",
+          "says": "It says why it came, and what they'll get if they confirm."
+        },
+        {
+          "name": "Follows the link",
+          "emailTo": "priya@client.invalid",
+          "says": "The page asks first, because mail scanners open links too."
+        },
+        {
+          "name": "Confirms",
+          "press": "button[value=confirm]",
+          "says": "From now on they get one email a day at most, and only when there's news."
+        },
+        {
+          "name": "Waits for the end of the day",
+          "open": "/later/1730",
+          "says": "This page is only in the walkthrough: it stands in for the team's replies and the clock."
+        },
+        {
+          "name": "Opens the daily update",
+          "readEmail": "priya@client.invalid",
+          "says": "It shows what they asked for, what the team said, and that it's done."
+        },
+        {
+          "name": "Goes to the comment",
+          "emailTo": "priya@client.invalid",
+          "says": "It opens the conversation on the page it's about, where they can reply."
+        }
+      ]
+    }
+  ]
+}

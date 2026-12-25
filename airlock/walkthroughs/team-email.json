@@ -1,0 +1,40 @@
+{
+  "title": "The team's daily email, and answering from it",
+  "people": [
+    {
+      "user": "team",
+      "name": "Team member",
+      "about": "Works through what the client has said",
+      "steps": [
+        {
+          "name": "Reaches the end of the day",
+          "open": "/later/1700",
+          "says": "This page is only in the walkthrough: it stands in for the clock."
+        },
+        {
+          "name": "Opens the team's email",
+          "readEmail": "rae@studio.invalid",
+          "says": "New comments are grouped by page, in the same design as the updates people get."
+        },
+        {
+          "name": "Follows it to the inbox",
+          "emailTo": "rae@studio.invalid",
+          "says": "Every comment is a conversation, with the latest at the top."
+        },
+        {
+          "name": "Opens a comment",
+          "press": ".bf-inbox-rows a[href*='id=2']",
+          "says": "The right-hand side shows what it's about and what's been said."
+        },
+        {
+          "name": "Replies and resolves it",
+          "press": "button[value=reply_resolve]",
+          "fill": {
+            "body": "Done. It says “Book a table” now."
+          },
+          "says": "It leaves the open list, and the person who asked hears in their next daily update."
+        }
+      ]
+    }
+  ]
+}

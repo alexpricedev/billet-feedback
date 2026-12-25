@@ -1,0 +1,52 @@
+{
+  "title": "One email a day about your own comments",
+  "people": [
+    {
+      "user": "reviewer",
+      "name": "Client",
+      "about": "Has an account, and left comments on the new site yesterday",
+      "steps": [
+        {
+          "name": "Opens the site",
+          "open": "/",
+          "says": "They left a few comments here yesterday, signed in."
+        },
+        {
+          "name": "Presses Feedback",
+          "press": ".bf-toggle",
+          "says": "Two of theirs are still open: the button's words, and which breads are vegan."
+        },
+        {
+          "name": "Waits for the end of the day",
+          "open": "/later/1730",
+          "says": "This page is only in the walkthrough: it stands in for the team's replies and the clock."
+        },
+        {
+          "name": "Opens the daily update",
+          "readEmail": "sam@client.invalid",
+          "says": "Everything new on their comments is in one email. With an account, there's nothing to sign up for."
+        },
+        {
+          "name": "Goes to the comment",
+          "emailTo": "sam@client.invalid",
+          "says": "It opens the conversation on the page it's about."
+        },
+        {
+          "name": "Presses Stop these emails",
+          "open": "/feedback/updates/stop?t=5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+          "says": "The link is at the foot of every update, and works without signing in."
+        },
+        {
+          "name": "Stops them",
+          "press": "button[value=stop]",
+          "says": "Their comments and replies are still in the panel."
+        },
+        {
+          "name": "Changes their mind",
+          "press": "button[value=start]",
+          "says": "The same page starts the emails again."
+        }
+      ]
+    }
+  ]
+}
